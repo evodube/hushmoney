@@ -13,6 +13,11 @@
 //     back if you dare); "I don't have that much" or "I'm not paying" sends them to the guards, as does running out
 //     the clock. With several witnesses, paying any one of them keeps them all quiet; the first to report puts the
 //     whole bounty on.
+//   - The game's own reaction to the crime is kept off while it's hushed: a witness the player wrongs gets
+//     "angry with the player", and a second crime then starts a fight; the crime also sends its witnesses and nearby
+//     guards to react to it. Each frame, everyone reacting to a hushed crime (and every witness) has that undone, and
+//     any fight they start with the player stopped, unless the player has since attacked someone of that hold
+//     (a violent bounty: a real fight, left alone).
 //   - A witness who dies takes it to the grave, as in the game (and the game's own "witness died" bounty removal is
 //     kept off the rest of your bounty with that faction).
 //   - Saved in the co-save, so a save made while a witness waits loads with them still waiting.
@@ -50,11 +55,23 @@ namespace Hush
 
 		struct Report
 		{
-			RE::TESFaction*      faction = nullptr;
-			int                  bounty = 0;  // what they'd report
-			CrimeType            type = CrimeType::kSteal;
-			std::vector<Witness> witnesses;
+			RE::TESFaction*         faction = nullptr;
+			int                     bounty = 0;  // what they'd report
+			CrimeType               type = CrimeType::kSteal;
+			std::vector<Witness>    witnesses;
+			std::vector<RE::Crime*> crimes;  // the game's crimes behind it (compared, never read: they may be gone)
+			int                     violent = 0;  // the player's violent bounty with the faction when it was seen
 		};
+
+		// crimes kept quiet a little while after they're paid for, so nobody picks them up again
+		struct Quiet
+		{
+			RE::TESFaction*         faction;
+			std::vector<RE::Crime*> crimes;
+			int                     violent;
+			float                   left;
+		};
+		constexpr float kQuietSeconds = 10.0f;
 
 		struct Withheld  // a bounty rise taken back off, waiting for its crime
 		{
@@ -94,6 +111,7 @@ namespace Hush
 		std::vector<Withheld>                           g_withheld;
 		std::vector<NewCrime>                           g_newCrimes;
 		std::vector<Silenced>                           g_silenced;
+		std::vector<Quiet>                              g_quiet;
 		std::unordered_set<RE::Crime*>                  g_seenCrimes;
 		std::unordered_map<RE::TESFaction*, int>        g_lastBounty;  // non-violent, as it stood after last frame
 		std::unordered_map<RE::TESFaction*, float>      g_deathGuard;
@@ -371,7 +389,8 @@ namespace Hush
 			}
 		}
 
-		void Seen(RE::TESFaction* a_faction, int a_gold, CrimeType a_type, std::vector<RE::Actor*>& a_witnesses)
+		void Seen(RE::PlayerCharacter* a_player, RE::TESFaction* a_faction, int a_gold, CrimeType a_type,
+			std::vector<RE::Actor*>& a_witnesses, const std::vector<RE::Crime*>& a_crimes)
 		{
 			const float window = static_cast<float>(Config::Get().windowSeconds);
 			// a witness already waiting for this faction: the new crime goes on their report and their clock starts over
@@ -387,8 +406,10 @@ namespace Hush
 				r = &g_reports.emplace_back();
 				r->faction = a_faction;
 				r->type = a_type;
+				r->violent = static_cast<int>(a_player->GetViolentCrimeGoldValue(a_faction));
 			}
 			r->bounty += a_gold;
+			r->crimes.insert(r->crimes.end(), a_crimes.begin(), a_crimes.end());
 			for (auto* a : a_witnesses) {
 				Witness* w = nullptr;
 				if (FindReport(a, &w) != r || !w) {
@@ -426,6 +447,7 @@ namespace Hush
 				bool       guard = false, found = false;
 				CrimeType  type = CrimeType::kSteal;
 				std::vector<RE::Actor*> witnesses;
+				std::vector<RE::Crime*> crimes;
 				for (auto n = g_newCrimes.begin(); n != g_newCrimes.end();) {
 					auto* c = n->crime;
 					if (c->crimeFaction != it->faction && c->unk58 != it->faction) {
@@ -457,6 +479,7 @@ namespace Hush
 					guard = guard || guardHere;
 					type = n->type;
 					witnesses.insert(witnesses.end(), those.begin(), those.end());
+					crimes.push_back(c);
 					n = g_newCrimes.erase(n);
 				}
 
@@ -466,7 +489,7 @@ namespace Hush
 					PutBack(a_player, it->faction, it->gold);
 					it = g_withheld.erase(it);
 				} else if (found) {
-					Seen(it->faction, it->gold, type, witnesses);
+					Seen(a_player, it->faction, it->gold, type, witnesses, crimes);
 					it = g_withheld.erase(it);
 				} else if (it->age > kMatchSeconds) {
 					spdlog::info("{} gold bounty with {:08X} left to the game (no witnessed crime turned up)", it->gold, it->faction->GetFormID());
@@ -474,6 +497,83 @@ namespace Hush
 					it = g_withheld.erase(it);
 				} else {
 					++it;
+				}
+			}
+		}
+
+		// Undo the game's reaction to a hushed crime on one actor: no longer angry with the player, not reacting to
+		// the crime, no alarm, and no fight with the player (unless the player has done something violent since).
+		void Calm(RE::PlayerCharacter* a_player, RE::Actor* a, const std::vector<RE::Crime*>& a_crimes, bool a_fightOk)
+		{
+			if (!a || a == a_player || a->IsDead()) {
+				return;
+			}
+			auto& rd = a->GetActorRuntimeData();
+			rd.boolFlags.reset(RE::Actor::BOOL_FLAGS::kAngryWithPlayer);
+			if (auto* proc = rd.currentProcess; proc && proc->high && proc->high->crimeToReactTo &&
+												std::find(a_crimes.begin(), a_crimes.end(), proc->high->crimeToReactTo) != a_crimes.end()) {
+				proc->high->crimeToReactTo = nullptr;
+				if (a->IsAlarmed()) {
+					a->StopAlarmOnActor();
+				}
+			}
+			if (!a_fightOk && a->IsInCombat()) {
+				auto target = rd.currentCombatTarget.get();
+				if (target.get() == a_player) {
+					spdlog::info("Stopped {:08X} fighting over a hushed crime", a->GetFormID());
+					a->StopCombat();
+				}
+			}
+		}
+
+		bool Reacting(RE::Actor* a, const std::vector<RE::Crime*>& a_crimes)
+		{
+			auto* proc = a ? a->GetActorRuntimeData().currentProcess : nullptr;
+			auto* crime = proc && proc->high ? proc->high->crimeToReactTo : nullptr;
+			return crime && std::find(a_crimes.begin(), a_crimes.end(), crime) != a_crimes.end();
+		}
+
+		// every frame: the witnesses of crimes being hushed (and just hushed), and anyone loaded reacting to one
+		void KeepQuiet(RE::PlayerCharacter* a_player, float a_delta)
+		{
+			for (auto& q : g_quiet) {
+				q.left -= a_delta;
+			}
+			std::erase_if(g_quiet, [](const Quiet& q) { return q.left <= 0.0f; });
+			if (g_reports.empty() && g_quiet.empty()) {
+				return;
+			}
+			auto fightOk = [&](RE::TESFaction* f, int violent) {
+				return static_cast<int>(a_player->GetViolentCrimeGoldValue(f)) > violent;  // they attacked someone since
+			};
+			for (const auto& r : g_reports) {
+				const bool ok = fightOk(r.faction, r.violent);
+				for (const auto& w : r.witnesses) {
+					if (!w.done) {
+						auto ptr = w.handle.get();
+						Calm(a_player, ptr.get(), r.crimes, ok);
+					}
+				}
+			}
+			auto* pl = RE::ProcessLists::GetSingleton();
+			if (!pl) {
+				return;
+			}
+			for (auto& h : pl->highActorHandles) {
+				auto  ptr = h.get();
+				auto* a = ptr.get();
+				if (!a) {
+					continue;
+				}
+				for (const auto& r : g_reports) {
+					if (Reacting(a, r.crimes)) {
+						Calm(a_player, a, r.crimes, fightOk(r.faction, r.violent));
+					}
+				}
+				for (const auto& q : g_quiet) {
+					if (Reacting(a, q.crimes)) {
+						Calm(a_player, a, q.crimes, fightOk(q.faction, q.violent));
+					}
 				}
 			}
 		}
@@ -586,6 +686,7 @@ namespace Hush
 			WatchBounty(player, a_delta);
 			g_primed = true;
 			Match(player, a_delta);
+			KeepQuiet(player, a_delta);
 			Tick(player, a_delta);
 			ShowPrice();
 		}
@@ -622,9 +723,14 @@ namespace Hush
 			player->RemoveItem(g_gold, price, RE::ITEM_REMOVE_REASON::kRemove, nullptr, a);  // it's theirs now
 			// one payment keeps them all quiet: whoever you paid sees to the others
 			const auto others = std::count_if(r->witnesses.begin(), r->witnesses.end(), [](const Witness& x) { return !x.done; }) - 1;
+			g_quiet.push_back({ r->faction, r->crimes, r->violent, kQuietSeconds });
 			for (auto& x : r->witnesses) {
 				if (x.done) {
 					continue;
+				}
+				{
+					auto ptr = x.handle.get();
+					Calm(player, ptr.get(), r->crimes, false);
 				}
 				Release(x);
 				if (g_silenced.size() >= 256) {
@@ -721,6 +827,7 @@ namespace Hush
 			g_withheld.clear();
 			g_newCrimes.clear();
 			g_silenced.clear();
+			g_quiet.clear();
 			g_seenCrimes.clear();
 			g_lastBounty.clear();
 			g_deathGuard.clear();
