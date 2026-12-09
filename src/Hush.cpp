@@ -522,6 +522,9 @@ namespace Hush
 								continue;
 							}
 							if (a->IsGuard()) {
+								if (!guardHere) {
+									spdlog::info("Guard {} ({:08X}) knows of the crime", Name(a), a->GetFormID());
+								}
 								guardHere = true;
 							} else if (std::find(witnesses.begin(), witnesses.end(), a) == witnesses.end()) {
 								those.push_back(a);
