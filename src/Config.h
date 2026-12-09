@@ -16,6 +16,8 @@ namespace Config
 		bool steal = true;
 		bool pickpocket = true;
 		bool trespass = true;
+		// [Fines]
+		bool noJailOnPayFine = true;  // paying a guard: pay, lose the stolen goods, and go free where you stand
 		// [Witnesses]
 		bool glow = true;  // a gold glow on everyone waiting to be paid
 		// [Messages]

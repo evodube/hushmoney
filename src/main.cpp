@@ -2,6 +2,7 @@
 // Copyright (C) 2026 evodube. GPL-3.0 (LICENSE.txt).
 #include "Config.h"
 #include "Menu.h"
+#include "Fines.h"
 #include "Hush.h"
 
 namespace
@@ -48,6 +49,7 @@ SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
 		REL::Module::get().version().string("."sv));
 	Config::Load();
 	Hush::Install();
+	SKSE::GetPapyrusInterface()->Register(Fines::Register);
 	if (!SKSE::GetMessagingInterface()->RegisterListener(OnMessage)) {
 		spdlog::error("Could not register with the SKSE messaging interface");
 		return false;
