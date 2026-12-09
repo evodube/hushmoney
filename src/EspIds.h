@@ -20,4 +20,5 @@ namespace EspIds
 
 	// Skyrim.esm
 	inline constexpr RE::FormID kGold = 0x00000F;  // Gold001
+	inline constexpr RE::FormID kGuardFaction = 0x086EEE;  // IsGuardFaction
 }

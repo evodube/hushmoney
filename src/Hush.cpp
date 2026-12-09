@@ -113,6 +113,7 @@ namespace Hush
 		RE::TESTopic*        g_topicPay = nullptr;
 		RE::TESTopic*        g_topicBroke = nullptr;
 		RE::TESBoundObject*  g_gold = nullptr;
+		RE::TESFaction*      g_guards = nullptr;  // IsGuardFaction: every hold guard is in it
 		RE::FormID           g_infoPay[2]{};
 		RE::FormID           g_infoReport[2]{};  // Broke, Refuse
 		bool                 g_ready = false;
@@ -521,7 +522,7 @@ namespace Hush
 							if (!a || a == a_player || a->IsDead() || a->IsPlayerTeammate()) {
 								continue;
 							}
-							if (a->IsGuard()) {
+							if (g_guards && a->IsInFaction(g_guards)) {  // (Actor::IsGuard's flag is set on shopkeepers too)
 								if (!guardHere) {
 									spdlog::info("Guard {} ({:08X}) knows of the crime", Name(a), a->GetFormID());
 								}
@@ -999,6 +1000,7 @@ namespace Hush
 		g_infoReport[0] = id(EspIds::kInfoBroke1);
 		g_infoReport[1] = id(EspIds::kInfoRefuse1);
 		g_gold = RE::TESForm::LookupByID<RE::TESBoundObject>(EspIds::kGold);
+		g_guards = RE::TESForm::LookupByID<RE::TESFaction>(EspIds::kGuardFaction);
 		g_ready = g_faction && g_price && g_glow && g_topicPay && g_topicBroke && g_gold && g_infoPay[0] && g_infoPay[1] &&
 		          g_infoReport[0] && g_infoReport[1];
 		if (!g_ready) {

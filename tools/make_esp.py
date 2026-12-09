@@ -32,6 +32,7 @@ M = 0x01000000            # one master (Skyrim.esm): our records are 01xxxxxx in
 # ---- Skyrim.esm
 PLAYER_REF = 0x00000014
 GOLD = 0x0000000F                 # Gold001
+GUARD_FACTION = 0x00086EEE        # IsGuardFaction (every hold guard)
 LIFE_DETECTED = 0x00000146        # EFSH LifeDetected (Detect Life's glow)
 GOLD_GRADIENT = "Effects\\Gradients\\GradTurnMagic.dds"   # Turn Undead's golden palette
 
@@ -232,7 +233,7 @@ def write_ids():
         lines.append(f"\tinline constexpr RE::FormID kTopic{k.capitalize()} = 0x{TOPIC_ID[k]:X};")
     for k, *_ in INFOS:
         lines.append(f"\tinline constexpr RE::FormID kInfo{k} = 0x{INFO_ID[k]:X};")
-    lines += ["", "\t// Skyrim.esm", f"\tinline constexpr RE::FormID kGold = 0x{GOLD:06X};  // Gold001", "}", ""]
+    lines += ["", "\t// Skyrim.esm", f"\tinline constexpr RE::FormID kGold = 0x{GOLD:06X};  // Gold001", f"\tinline constexpr RE::FormID kGuardFaction = 0x{GUARD_FACTION:06X};  // IsGuardFaction", "}", ""]
     open(os.path.join(ROOT, "src", "EspIds.h"), "w", newline="\n").write("\n".join(lines))
 
 
