@@ -18,6 +18,7 @@ Works with SE 1.5.97, AE 1.6.x and 1.7.x (Steam and GOG) from one DLL. Changes n
 - **More than one witness?** Pay any one of them and they all keep quiet. Talking to any of them stops all their clocks; if no one's paid, the first clock to run out sends that witness to the guards.
 - **Only bystanders can be paid off.** If the owner of what you took saw it (the shopkeeper whose shelf it was, say), or a guard nearby did, there's no second chance: reported at once, as in the game. Violent crimes (assault, murder) are left to the game too.
 - **A witness who dies** takes the crime to the grave, as in the game.
+- **Theft is a fine, not an arrest:** when a guard stops you (or you talk to one) over a bounty that's only for theft, pickpocketing or trespassing, the bounty comes out of your purse with the stolen goods and you go free: "Paid your 92 gold bounty to the guard. Your stolen goods were taken." Without the gold, or with anything violent on your record in that hold, it's the game's arrest. (Switchable.)
 - **Pay your bounty to any guard:** with a bounty in their hold, any guard has "I'd like to pay my bounty. (92 gold)" (when you have the gold). It takes the gold and your stolen goods and you walk free.
 - **Pay and walk free:** paying your bounty to a guard takes the gold and your stolen goods and lets you go where you stand, with no trip to the jail (like No Crime Teleport; switch it off in the settings). Choosing jail, or not being able to pay, still sends you there.
 - **Saved games** keep waiting witnesses waiting, with the seconds they had left.

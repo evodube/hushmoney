@@ -808,6 +808,54 @@ namespace Hush
 			g_topicBroke->fullName = fmt::format("I don't have {} gold on me.", price).c_str();
 		}
 
+		// A guard stops the player (or the player talks to one) with a bounty in the guard's hold that's only for theft,
+		// pickpocketing or trespassing: no arrest. The bounty comes out of the player's purse with the stolen goods, the
+		// conversation closes and the player goes free. Not enough gold, or anything violent: the game's arrest.
+		bool g_wasInDialogue = false;
+
+		void PayInsteadOfArrest(RE::PlayerCharacter* a_player)
+		{
+			auto*      ui = RE::UI::GetSingleton();
+			auto*      topics = RE::MenuTopicManager::GetSingleton();
+			const bool inDialogue = ui && topics && ui->IsMenuOpen(RE::DialogueMenu::MENU_NAME);
+			const bool opened = inDialogue && !g_wasInDialogue;
+			g_wasInDialogue = inDialogue;
+			if (!opened || !Config::Get().payInsteadOfArrest || !g_guards) {
+				return;
+			}
+			auto  ref = topics->speaker.get();
+			auto* guard = ref ? ref->As<RE::Actor>() : nullptr;
+			if (!guard || !guard->IsInFaction(g_guards)) {
+				return;
+			}
+			auto* hold = guard->GetCrimeFaction();
+			if (!hold) {
+				return;
+			}
+			const int theft = static_cast<int>(a_player->GetNonViolentCrimeGoldValue(hold));
+			const int violent = static_cast<int>(a_player->GetViolentCrimeGoldValue(hold));
+			if (theft <= 0) {
+				return;
+			}
+			if (violent > 0) {
+				spdlog::info("Guard {} and a violent bounty ({} gold) with {:08X}: the game's arrest", Name(guard), violent, hold->GetFormID());
+				return;
+			}
+			if (a_player->GetGoldAmount() < theft) {
+				spdlog::info("Guard {}: {} gold bounty with {:08X} but only {} gold in the purse: the game's arrest", Name(guard), theft,
+					hold->GetFormID(), a_player->GetGoldAmount());
+				return;
+			}
+			spdlog::info("Guard {}: paid the {} gold theft bounty with {:08X} instead of an arrest", Name(guard), theft, hold->GetFormID());
+			hold->PlayerPayCrimeGold(true, false);
+			g_lastBounty[hold] = 0;
+			g_shownBounty = -1;
+			if (auto* q = RE::UIMessageQueue::GetSingleton()) {
+				q->AddMessage(RE::DialogueMenu::MENU_NAME, RE::UI_MESSAGE_TYPE::kHide, nullptr);
+			}
+			Notify(fmt::format("Paid your {} gold bounty to the guard. Your stolen goods were taken.", theft));
+		}
+
 		void OnFrame(float a_delta)
 		{
 			if (!g_ready || !g_inGame) {
@@ -824,6 +872,7 @@ namespace Hush
 			Match(player, a_delta);
 			KeepQuiet(player, a_delta);
 			Tick(player, a_delta);
+			PayInsteadOfArrest(player);
 			ShowPrice();
 		}
 

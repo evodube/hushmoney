@@ -87,6 +87,10 @@ namespace Menu
 				 "(assault, murder): reported at once, as in the game.");
 
 			UI::SeparatorText("Paying a fine");
+			c |= UI::Checkbox("Pay instead of being arrested (theft only)", &v.payInsteadOfArrest);
+			Hint("A guard stopping you over a bounty that's only for theft, pickpocketing or trespassing (nothing violent) "
+				 "takes the bounty from your purse with the stolen goods, and you go free. Not enough gold, or a violent "
+				 "bounty: the game's arrest as usual.");
 			c |= UI::Checkbox("Pay and walk free (no jail)", &v.noJailOnPayFine);
 			Hint("Paying a guard takes the gold and your stolen goods, then lets you go where you stand instead of moving "
 				 "you to the jail. Choosing jail (or not being able to pay) still sends you there.");
