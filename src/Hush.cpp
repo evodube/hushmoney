@@ -326,6 +326,18 @@ namespace Hush
 			g_seenCrimes = std::move(now);
 			for (auto& n : g_newCrimes) {
 				n.age += a_delta;
+				if (n.age > kCrimeSeconds && g_seenCrimes.contains(n.crime)) {
+					// a crime no bounty rise came with: the game's own reaction (a crime faction-less owner warns, then fights)
+					auto*       c = n.crime;
+					std::size_t known = 0;
+					{
+						RE::BSReadLockGuard lk(c->lock);
+						known = c->actorsKnowOfCrime.size();
+					}
+					spdlog::info("A {} crime with no bounty behind it (crime faction {:08X} / {:08X}, owner {:08X}, {} witness{}): left to the game",
+						CrimeWord(n.type), c->crimeFaction ? c->crimeFaction->GetFormID() : 0, c->unk58 ? c->unk58->GetFormID() : 0,
+						c->owner ? c->owner->GetFormID() : 0, known, known == 1 ? "" : "es");
+				}
 			}
 			std::erase_if(g_newCrimes, [](const NewCrime& n) { return n.age > kCrimeSeconds || !g_seenCrimes.contains(n.crime); });
 		}
@@ -376,6 +388,7 @@ namespace Hush
 				if (!g_primed) {
 					g_lastBounty[f] = now;
 				} else if (now > before) {
+					spdlog::info("Bounty with {:08X} rose by {} (to {})", f->GetFormID(), now - before, now);
 					// held back until we know who saw it
 					g_withheld.push_back({ f, now - before, 0.0f });
 					SetBounty(a_player, f, before);
