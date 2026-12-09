@@ -53,6 +53,14 @@ namespace Hush
 			bool            warned = false;
 		};
 
+		// the game's reaction to the crime, taken off an actor while it's hushed
+		struct Held
+		{
+			RE::ActorHandle handle;
+			RE::Crime*      crime = nullptr;  // what they were reacting to (nullptr: nothing)
+			bool            angry = false;    // they were angry with the player
+		};
+
 		struct Report
 		{
 			RE::TESFaction*         faction = nullptr;
@@ -61,6 +69,8 @@ namespace Hush
 			std::vector<Witness>    witnesses;
 			std::vector<RE::Crime*> crimes;  // the game's crimes behind it (compared, never read: they may be gone)
 			int                     violent = 0;  // the player's violent bounty with the faction when it was seen
+			std::vector<Held>       held;         // the reactions kept off, given back if it's reported
+			bool                    warned = false;  // "about to tell the guards" shown (once per crime, not per witness)
 		};
 
 		// crimes kept quiet a little while after they're paid for, so nobody picks them up again
@@ -274,6 +284,32 @@ namespace Hush
 					Release(w);
 				}
 			}
+			// the game's reaction comes back as it was held: whoever was reacting to the crime (the witnesses raising the
+			// alarm, the guards coming for you) carries on, and whoever was angry with you is again; the one who told
+			// the guards is angry with you whatever
+			int resumed = 0;
+			for (auto& held : r.held) {
+				auto  ptr = held.handle.get();
+				auto* a = ptr.get();
+				if (!a || a->IsDead()) {
+					continue;
+				}
+				auto& rd = a->GetActorRuntimeData();
+				if (held.angry) {
+					rd.boolFlags.set(RE::Actor::BOOL_FLAGS::kAngryWithPlayer);
+				}
+				auto* proc = rd.currentProcess;
+				if (held.crime && g_seenCrimes.contains(held.crime) && proc && proc->high && !proc->high->crimeToReactTo) {
+					proc->high->crimeToReactTo = held.crime;
+					++resumed;
+				}
+				a->EvaluatePackage(false, false);
+			}
+			if (auto teller = a_who.handle.get(); teller && !teller->IsDead()) {
+				teller->GetActorRuntimeData().boolFlags.set(RE::Actor::BOOL_FLAGS::kAngryWithPlayer);
+				teller->EvaluatePackage(false, false);
+			}
+			spdlog::info("Gave the game back its reaction to the crime: {} reacting again, {} held", resumed, r.held.size());
 			spdlog::info("{} ({:08X}) reported the crime: {} gold bounty with {:08X}", a_who.name, a_who.formID, r.bounty, r.faction->GetFormID());
 			if (Config::Get().msgReported) {
 				Notify(fmt::format("{} told the guards. Bounty: {} gold.", a_who.name, r.bounty));
@@ -422,6 +458,12 @@ namespace Hush
 				r->violent = static_cast<int>(a_player->GetViolentCrimeGoldValue(a_faction));
 			}
 			r->bounty += a_gold;
+			r->warned = false;  // every clock on it starts over
+			for (auto& w : r->witnesses) {
+				if (!w.done) {
+					w.left = window;
+				}
+			}
 			r->crimes.insert(r->crimes.end(), a_crimes.begin(), a_crimes.end());
 			for (auto* a : a_witnesses) {
 				Witness* w = nullptr;
@@ -442,7 +484,7 @@ namespace Hush
 			if (Config::Get().msgSeen) {
 				auto* a = a_witnesses.front();
 				if (more) {
-					Notify(fmt::format("{} saw that too. {} price is now {} gold.", Name(a), Female(a) ? "Her" : "His", price));
+					// (another theft on the same crime: no new message, the price in the dialogue says it)
 				} else if (a_witnesses.size() == 1) {
 					Notify(fmt::format("{} {}! Pay {} off within {} seconds before {} tells the guards.", Name(a), Saw(a_type), Her(a),
 						Config::Get().windowSeconds, She(a)));
@@ -516,15 +558,30 @@ namespace Hush
 
 		// Undo the game's reaction to a hushed crime on one actor: no longer angry with the player, not reacting to
 		// the crime, no alarm, and no fight with the player (unless the player has done something violent since).
-		void Calm(RE::PlayerCharacter* a_player, RE::Actor* a, const std::vector<RE::Crime*>& a_crimes, bool a_fightOk)
+		void Calm(RE::PlayerCharacter* a_player, RE::Actor* a, const std::vector<RE::Crime*>& a_crimes, bool a_fightOk,
+			std::vector<Held>* a_record = nullptr)
 		{
 			if (!a || a == a_player || a->IsDead()) {
 				return;
 			}
-			auto& rd = a->GetActorRuntimeData();
+			auto&      rd = a->GetActorRuntimeData();
+			auto*      proc = rd.currentProcess;
+			RE::Crime* reacting = proc && proc->high ? proc->high->crimeToReactTo : nullptr;
+			const bool ours = reacting && std::find(a_crimes.begin(), a_crimes.end(), reacting) != a_crimes.end();
+			const bool angry = rd.boolFlags.all(RE::Actor::BOOL_FLAGS::kAngryWithPlayer);
+			if (a_record && (ours || angry)) {
+				const auto h = a->GetHandle().native_handle();
+				auto it = std::find_if(a_record->begin(), a_record->end(), [&](const Held& x) { return x.handle.native_handle() == h; });
+				if (it == a_record->end()) {
+					it = a_record->insert(a_record->end(), Held{ a->GetHandle() });
+				}
+				if (ours) {
+					it->crime = reacting;
+				}
+				it->angry = it->angry || angry;
+			}
 			rd.boolFlags.reset(RE::Actor::BOOL_FLAGS::kAngryWithPlayer);
-			if (auto* proc = rd.currentProcess; proc && proc->high && proc->high->crimeToReactTo &&
-												std::find(a_crimes.begin(), a_crimes.end(), proc->high->crimeToReactTo) != a_crimes.end()) {
+			if (ours) {
 				proc->high->crimeToReactTo = nullptr;
 				if (a->IsAlarmed()) {
 					a->StopAlarmOnActor();
@@ -559,12 +616,12 @@ namespace Hush
 			auto fightOk = [&](RE::TESFaction* f, int violent) {
 				return static_cast<int>(a_player->GetViolentCrimeGoldValue(f)) > violent;  // they attacked someone since
 			};
-			for (const auto& r : g_reports) {
+			for (auto& r : g_reports) {
 				const bool ok = fightOk(r.faction, r.violent);
 				for (const auto& w : r.witnesses) {
 					if (!w.done) {
 						auto ptr = w.handle.get();
-						Calm(a_player, ptr.get(), r.crimes, ok);
+						Calm(a_player, ptr.get(), r.crimes, ok, &r.held);
 					}
 				}
 			}
@@ -578,9 +635,9 @@ namespace Hush
 				if (!a) {
 					continue;
 				}
-				for (const auto& r : g_reports) {
+				for (auto& r : g_reports) {
 					if (Reacting(a, r.crimes)) {
-						Calm(a_player, a, r.crimes, fightOk(r.faction, r.violent));
+						Calm(a_player, a, r.crimes, fightOk(r.faction, r.violent), &r.held);
 					}
 				}
 				for (const auto& q : g_quiet) {
@@ -626,10 +683,12 @@ namespace Hush
 					if (recheck) {
 						Wait(w);  // (their 3D may have loaded again, or a save restored them)
 					}
-					if (!w.warned && w.left <= kWarnAt && w.left > 0.0f) {
-						w.warned = true;
+					if (!r.warned && w.left <= kWarnAt && w.left > 0.0f) {
+						r.warned = true;  // one message for the crime, however many saw it
 						if (Config::Get().msgWarning) {
-							Notify(fmt::format("{} is about to tell the guards!", w.name));
+							const auto waiting = std::count_if(r.witnesses.begin(), r.witnesses.end(), [](const Witness& x) { return !x.done; });
+							Notify(waiting > 1 ? std::string("The witnesses are about to tell the guards!") :
+							                     fmt::format("{} is about to tell the guards!", w.name));
 						}
 					}
 					if (w.left <= 0.0f) {
