@@ -372,9 +372,10 @@ namespace Hush
 						RE::BSReadLockGuard lk(c->lock);
 						known = c->actorsKnowOfCrime.size();
 					}
-					spdlog::info("A {} crime with no bounty behind it (crime faction {:08X} / {:08X}, owner {:08X}, {} witness{}): left to the game",
-						CrimeWord(n.type), c->crimeFaction ? c->crimeFaction->GetFormID() : 0, c->unk58 ? c->unk58->GetFormID() : 0,
-						c->owner ? c->owner->GetFormID() : 0, known, known == 1 ? "" : "es");
+					// (only the crime faction and the owner are read: Crime::unk58 isn't always a form, and reading it crashed)
+					spdlog::info("A {} crime with no bounty behind it (crime faction {:08X}, owner {:08X}, {} witness{}): left to the game",
+						CrimeWord(n.type), c->crimeFaction ? c->crimeFaction->GetFormID() : 0, c->owner ? c->owner->GetFormID() : 0, known,
+						known == 1 ? "" : "es");
 				}
 			}
 			std::erase_if(g_newCrimes, [](const NewCrime& n) { return n.age > kCrimeSeconds || !g_seenCrimes.contains(n.crime); });
@@ -508,7 +509,7 @@ namespace Hush
 				std::vector<RE::Crime*> crimes;
 				for (auto n = g_newCrimes.begin(); n != g_newCrimes.end();) {
 					auto* c = n->crime;
-					if (c->crimeFaction != it->faction && c->unk58 != it->faction) {
+					if (c->crimeFaction != it->faction) {
 						++n;
 						continue;
 					}
