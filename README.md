@@ -13,6 +13,7 @@ Works with SE 1.5.97, AE 1.6.x and 1.7.x (Steam and GOG) from one DLL. Changes n
   - **"I'm not paying you anything."** They go to the guards.
   - Walk away without paying and their clock runs on from where it stopped.
 - **The price** is twice the bounty they'd report, and at least 25 gold (both changeable).
+- **Stealing again while they wait** adds to the bounty and the price, but never buys more time: the clock is your first theft's. Pay before it runs out and everything stolen so far is forgotten.
 - **Run out the clock** and they tell the guards: the bounty goes on as the game would have had it ("Ysolda told the guards. Bounty: 25 gold."). A message warns you with 5 seconds left.
 - **More than one witness?** Pay any one of them and they all keep quiet. Talking to any of them stops all their clocks; if no one's paid, the first clock to run out sends that witness to the guards.
 - **Seen by a guard?** No second chance: reported at once, as in the game. Violent crimes (assault, murder) are left to the game too.

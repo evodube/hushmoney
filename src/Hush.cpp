@@ -12,7 +12,8 @@
 //   - Talking to a witness stops the clock (every witness's, if several saw it). "Here's 50 gold..." hands them the gold (it's theirs now: pickpocket it
 //     back if you dare); "I don't have that much" or "I'm not paying" sends them to the guards, as does running out
 //     the clock. With several witnesses, paying any one of them keeps them all quiet; the first to report puts the
-//     whole bounty on.
+//     whole bounty on. Stealing again while they wait adds to the bounty and the price but never to the time: the
+//     clock is the first theft's.
 //   - The game's own reaction to the crime is kept off while it's hushed: a witness the player wrongs gets
 //     "angry with the player", and a second crime then starts a fight; the crime also sends its witnesses and nearby
 //     guards to react to it. Each frame, everyone reacting to a hushed crime (and every witness) has that undone, and
@@ -442,11 +443,11 @@ namespace Hush
 			std::vector<RE::Actor*>& a_witnesses, const std::vector<RE::Crime*>& a_crimes)
 		{
 			const float window = static_cast<float>(Config::Get().windowSeconds);
-			// a witness already waiting for this faction: the new crime goes on their report and their clock starts over
+			// a crime already waiting in this hold: the new one goes on it (same clock, one payment for both)
 			Report* r = nullptr;
-			for (auto* a : a_witnesses) {
-				if (auto* found = FindReport(a); found && found->faction == a_faction) {
-					r = found;
+			for (auto& x : g_reports) {
+				if (x.faction == a_faction && x.bounty > 0) {
+					r = &x;
 					break;
 				}
 			}
@@ -457,13 +458,15 @@ namespace Hush
 				r->type = a_type;
 				r->violent = static_cast<int>(a_player->GetViolentCrimeGoldValue(a_faction));
 			}
-			r->bounty += a_gold;
-			r->warned = false;  // every clock on it starts over
-			for (auto& w : r->witnesses) {
+			// A further theft while the first is waiting adds to the bounty and the price, but not to the time: the clock
+			// is the first theft's (stealing again can't buy more time), and paying covers everything stolen so far.
+			float left = window;
+			for (const auto& w : r->witnesses) {
 				if (!w.done) {
-					w.left = window;
+					left = (std::min)(left, w.left);
 				}
 			}
+			r->bounty += a_gold;
 			r->crimes.insert(r->crimes.end(), a_crimes.begin(), a_crimes.end());
 			for (auto* a : a_witnesses) {
 				Witness* w = nullptr;
@@ -473,9 +476,8 @@ namespace Hush
 					w->formID = a->GetFormID();
 					w->name = Name(a);
 					w->female = Female(a);
+					w->left = left;  // (someone new seeing a further theft runs on the same clock)
 				}
-				w->left = window;
-				w->warned = false;
 				Wait(*w);
 			}
 			const int price = Price(*r);
