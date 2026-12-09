@@ -62,7 +62,8 @@ namespace Menu
 				}
 				UI::EndTable();
 			}
-			Hint("Every witness of a crime has to be paid: the first one to tell the guards puts the whole bounty on.");
+			Hint("Several witnesses to one crime: pay any one of them and they all keep quiet. Talking to any of them stops all "
+				 "their clocks; otherwise the first to run out tells the guards.");
 		}
 
 		void __stdcall SettingsPage()

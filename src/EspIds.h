@@ -10,13 +10,9 @@ namespace EspIds
 	inline constexpr RE::FormID kPrice = 0x801;
 	inline constexpr RE::FormID kWitnessFaction = 0x802;
 	inline constexpr RE::FormID kGlow = 0x803;
-	inline constexpr RE::FormID kTopicHello = 0x810;
 	inline constexpr RE::FormID kTopicPay = 0x811;
 	inline constexpr RE::FormID kTopicBroke = 0x812;
 	inline constexpr RE::FormID kTopicRefuse = 0x813;
-	inline constexpr RE::FormID kInfoHello1 = 0x830;
-	inline constexpr RE::FormID kInfoHello2 = 0x831;
-	inline constexpr RE::FormID kInfoHello3 = 0x832;
 	inline constexpr RE::FormID kInfoPay1 = 0x833;
 	inline constexpr RE::FormID kInfoPay2 = 0x834;
 	inline constexpr RE::FormID kInfoBroke1 = 0x835;

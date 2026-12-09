@@ -6,12 +6,11 @@
 and src/EspIds.h.
 
 Records:
-  QUST  HM_Quest           start-game-enabled, holds the dialogue (priority 90: over the game's own greetings)
+  QUST  HM_Quest           start-game-enabled, holds the dialogue (priority 90: its topics at the top of the list)
   GLOB  HM_Price           the hush price of the witness you're looking at / talking to (the DLL sets it)
   FACT  HM_WitnessFaction  the DLL puts each witness in it while they're waiting to be paid (hidden)
   EFSH  HM_WitnessGlowFXS  the glow on a witness: the game's Detect Life shader (LifeDetected) in Turn Undead gold
   DIAL/INFO/DLBR
-        HM_Hello   their greeting while they wait ("I saw what you did.")
         HM_Pay     "Here's 50 gold. You didn't see anything."   (the DLL writes the price into the topic)
         HM_Broke   "I don't have 50 gold."                       (shown instead of Pay when you're short)
         HM_Refuse  "I'm not paying you anything."                (they go straight to the guards)
@@ -39,27 +38,23 @@ GOLD_GRADIENT = "Effects\\Gradients\\GradTurnMagic.dds"   # Turn Undead's golden
 # ---- our FormIDs (stable: voice files are named after the INFO ids, so never renumber; add new ones at the end)
 IDS = {"Quest": 0x800, "Price": 0x801, "Faction": 0x802, "Glow": 0x803}
 TOPICS = [  # key, editor ID, kind, player's line (the DLL rewrites Pay's and Broke's with the price)
-    ("hello", "HM_Hello", "hello", None),
     ("pay", "HM_Pay", "top", "Here's the gold. You didn't see anything."),
     ("broke", "HM_Broke", "top", "I don't have that much on me."),
     ("refuse", "HM_Refuse", "top", "I'm not paying you anything."),
 ]
-TOPIC_ID = {k: 0x810 + i for i, (k, *_) in enumerate(TOPICS)}
-BRANCH_ID = {k: 0x820 + i for i, (k, *_) in enumerate(TOPICS)}
+TOPIC_ID = {"pay": 0x811, "broke": 0x812, "refuse": 0x813}     # (0x810: HM_Hello, the witness's greeting, dropped)
+BRANCH_ID = {"pay": 0x821, "broke": 0x822, "refuse": 0x823}
 
 # INFOs: key, topic, flags, the NPC's line, emotion (type, value), seconds of silence for its voice file
 #   emotion: 0 Neutral 1 Anger 2 Disgust 3 Fear 4 Sad 5 Happy 6 Surprise
 RANDOM, RANDOM_END, GOODBYE = 0x0002, 0x0020, 0x0001
 INFOS = [
-    ("Hello1", "hello", RANDOM, "I saw what you did.", (1, 30), 2.0),
-    ("Hello2", "hello", RANDOM, "Don't think I didn't see that.", (1, 30), 2.2),
-    ("Hello3", "hello", RANDOM | RANDOM_END, "Well, well. I know what you just did.", (6, 30), 2.6),
     ("Pay1", "pay", RANDOM | GOODBYE, "See what? I didn't see a thing.", (5, 30), 2.4),
     ("Pay2", "pay", RANDOM | RANDOM_END | GOODBYE, "Pleasure doing business. Our secret.", (5, 40), 2.6),
     ("Broke1", "broke", GOODBYE, "Then the guards will be glad to hear about it.", (1, 40), 3.0),
     ("Refuse1", "refuse", GOODBYE, "Suit yourself. I'm telling the guards.", (1, 50), 2.6),
 ]
-INFO_ID = {k: 0x830 + i for i, (k, *_) in enumerate(INFOS)}
+INFO_ID = {"Pay1": 0x833, "Pay2": 0x834, "Broke1": 0x835, "Refuse1": 0x836}   # (0x830-0x832: the greetings, dropped)
 
 
 def fid(local): return M | local
@@ -112,7 +107,7 @@ def gold(op):    # the player's gold <op> the price
     return ctda(GET_ITEM_COUNT, op, fid(IDS["Price"]), GOLD, run_on=RUN_ON_REFERENCE, ref=PLAYER_REF, use_global=True)
 
 
-CONDITIONS = {"hello": witness(), "pay": witness() + gold(GE), "broke": witness() + gold(LT), "refuse": witness()}
+CONDITIONS = {"pay": witness() + gold(GE), "broke": witness() + gold(LT), "refuse": witness()}
 
 
 # ================================================================== the records
@@ -142,10 +137,7 @@ def dialogue():
         if kind == "top":
             p += sub("BNAM", u32(fid(BRANCH_ID[k])))
         p += sub("QNAM", u32(fid(IDS["Quest"])))
-        if kind == "hello":
-            p += sub("DATA", u8(0) + u8(7) + u16(73)) + sub("SNAM", b"HELO")   # Misc / Hello
-        else:
-            p += sub("DATA", u8(0) + u8(0) + u16(0)) + sub("SNAM", b"CUST")    # Topic / Custom
+        p += sub("DATA", u8(0) + u8(0) + u16(0)) + sub("SNAM", b"CUST")    # Topic / Custom
         p += sub("TIFC", u32(len(mine)))
         out += record("DIAL", fid(TOPIC_ID[k]), p) + group(u32(fid(TOPIC_ID[k])), b"".join(mine), 7)
         if kind == "top":

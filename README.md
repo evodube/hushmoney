@@ -7,14 +7,14 @@ Works with SE 1.5.97, AE 1.6.x and 1.7.x (Steam and GOG) from one DLL. Changes n
 ## In game
 
 - **Steal, pick a pocket or trespass in front of someone** and the bounty doesn't go on yet. Everyone who saw it **glows gold** and a corner message names them: "Ysolda saw you steal! Pay her off within 15 seconds before she tells the guards."
-- **Talk to them within 15 seconds.** They greet you with "I saw what you did." and the clock stops while you talk. Then:
+- **Talk to them within 15 seconds.** The clock stops while you talk. Then:
   - **"Here's 50 gold. You didn't see anything."** The gold is theirs now (you can always try to pick their pocket for it). The crime is forgotten.
   - **"I don't have 50 gold on me."** shows instead when you're short. They go to the guards.
   - **"I'm not paying you anything."** They go to the guards.
   - Walk away without paying and their clock runs on from where it stopped.
 - **The price** is twice the bounty they'd report, and at least 25 gold (both changeable).
 - **Run out the clock** and they tell the guards: the bounty goes on as the game would have had it ("Ysolda told the guards. Bounty: 25 gold."). A message warns you with 5 seconds left.
-- **More than one witness?** Each wants paying. The first to tell the guards puts the whole bounty on.
+- **More than one witness?** Pay any one of them and they all keep quiet. Talking to any of them stops all their clocks; if no one's paid, the first clock to run out sends that witness to the guards.
 - **Seen by a guard?** No second chance: reported at once, as in the game. Violent crimes (assault, murder) are left to the game too.
 - **A witness who dies** takes the crime to the grave, as in the game.
 - **Saved games** keep waiting witnesses waiting, with the seconds they had left.

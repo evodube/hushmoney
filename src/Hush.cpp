@@ -9,9 +9,10 @@
 //       a guard among them, or the crime type switched off: the bounty goes back on at once, as the game had it
 //       no crime turns up within half a second (a quest's bounty, say): the same
 //       otherwise each witness waits, glowing gold, in HM_WitnessFaction (which shows their dialogue) for 15 seconds
-//   - Talking to a witness stops their clock. "Here's 50 gold..." hands them the gold (it's theirs now: pickpocket it
+//   - Talking to a witness stops the clock (every witness's, if several saw it). "Here's 50 gold..." hands them the gold (it's theirs now: pickpocket it
 //     back if you dare); "I don't have that much" or "I'm not paying" sends them to the guards, as does running out
-//     the clock. Every witness of a crime has to be paid: the first to report puts the whole bounty on.
+//     the clock. With several witnesses, paying any one of them keeps them all quiet; the first to report puts the
+//     whole bounty on.
 //   - A witness who dies takes it to the grave, as in the game (and the game's own "witness died" bounty removal is
 //     kept off the rest of your bounty with that faction).
 //   - Saved in the co-save, so a save made while a witness waits loads with them still waiting.
@@ -246,7 +247,7 @@ namespace Hush
 			}
 		}
 
-		// a witness tells the guards: the whole bounty goes on, and the others needn't be paid any more
+		// a witness tells the guards: the whole bounty goes on, and there's no one left to pay
 		void Reported(RE::PlayerCharacter* a_player, Report& r, const Witness& a_who)
 		{
 			PutBack(a_player, r.faction, r.bounty);
@@ -412,7 +413,7 @@ namespace Hush
 					Notify(fmt::format("{} {}! Pay {} off within {} seconds before {} tells the guards.", Name(a), Saw(a_type), Her(a),
 						Config::Get().windowSeconds, She(a)));
 				} else {
-					Notify(fmt::format("{} and {} other{} {}! Pay them off within {} seconds before they tell the guards.", Name(a),
+					Notify(fmt::format("{} and {} other{} {}! Pay one of them off within {} seconds before they tell the guards.", Name(a),
 						a_witnesses.size() - 1, a_witnesses.size() == 2 ? "" : "s", Saw(a_type), Config::Get().windowSeconds));
 				}
 			}
@@ -489,6 +490,9 @@ namespace Hush
 			}
 
 			for (auto& r : g_reports) {
+				// talking to any witness of the crime stops every clock on it (paying one keeps them all quiet)
+				const bool talking = speaker && std::any_of(r.witnesses.begin(), r.witnesses.end(),
+					[&](const Witness& w) { return !w.done && w.handle.native_handle() == speaker; });
 				for (auto& w : r.witnesses) {
 					if (w.done || r.bounty <= 0) {
 						continue;
@@ -501,11 +505,10 @@ namespace Hush
 						g_deathGuard[r.faction] = kDeathGuardSeconds;
 						continue;
 					}
-					if (a && speaker && speaker == a->GetHandle().native_handle()) {
-						w.talking = true;  // the clock stops while you talk
-						continue;
+					w.talking = a && speaker == a->GetHandle().native_handle();
+					if (talking) {
+						continue;  // the clock stops while you talk
 					}
-					w.talking = false;
 					w.left -= a_delta;
 					if (recheck) {
 						Wait(w);  // (their 3D may have loaded again, or a save restored them)
@@ -617,16 +620,23 @@ namespace Hush
 				return;
 			}
 			player->RemoveItem(g_gold, price, RE::ITEM_REMOVE_REASON::kRemove, nullptr, a);  // it's theirs now
-			Release(*w);
-			if (g_silenced.size() >= 256) {
-				g_silenced.erase(g_silenced.begin());
+			// one payment keeps them all quiet: whoever you paid sees to the others
+			const auto others = std::count_if(r->witnesses.begin(), r->witnesses.end(), [](const Witness& x) { return !x.done; }) - 1;
+			for (auto& x : r->witnesses) {
+				if (x.done) {
+					continue;
+				}
+				Release(x);
+				if (g_silenced.size() >= 256) {
+					g_silenced.erase(g_silenced.begin());
+				}
+				g_silenced.push_back({ x.handle, r->faction });
 			}
-			g_silenced.push_back({ w->handle, r->faction });
-			const auto left = std::count_if(r->witnesses.begin(), r->witnesses.end(), [](const Witness& x) { return !x.done; });
-			spdlog::info("Paid {} {} gold; {} witness{} still waiting", Name(a), price, left, left == 1 ? "" : "es");
+			spdlog::info("Paid {} {} gold: {} gold bounty with {:08X} forgotten ({} other witness{})", Name(a), price, r->bounty,
+				r->faction->GetFormID(), others, others == 1 ? "" : "es");
 			if (Config::Get().msgPaid) {
-				if (left) {
-					Notify(fmt::format("{} takes the {} gold. {} more saw it.", Name(a), price, left));
+				if (others > 0) {
+					Notify(fmt::format("{} takes the {} gold. {} keep quiet about it.", Name(a), price, SheCap(a)));
 				} else {
 					Notify(fmt::format("{} takes the {} gold. {} saw nothing.", Name(a), price, SheCap(a)));
 				}
