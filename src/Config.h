@@ -18,7 +18,6 @@ namespace Config
 		bool trespass = true;
 		// [Fines]
 		bool noJailOnPayFine = true;  // paying a guard: pay, lose the stolen goods, and go free where you stand
-		bool payInsteadOfArrest = true;  // a guard stopping you over theft only (no violent bounty): you pay, no arrest
 		// [Witnesses]
 		bool glow = true;  // a gold glow on everyone waiting to be paid
 		// [Messages]

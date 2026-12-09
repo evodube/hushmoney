@@ -27,14 +27,13 @@ namespace Config
 		g_s.pickpocket = ReadBool("Crimes", "Pickpocket", d.pickpocket);
 		g_s.trespass = ReadBool("Crimes", "Trespass", d.trespass);
 		g_s.noJailOnPayFine = ReadBool("Fines", "NoJailOnPayFine", d.noJailOnPayFine);
-		g_s.payInsteadOfArrest = ReadBool("Fines", "PayInsteadOfArrest", d.payInsteadOfArrest);
 		g_s.glow = ReadBool("Witnesses", "Glow", d.glow);
 		g_s.msgSeen = ReadBool("Messages", "Seen", d.msgSeen);
 		g_s.msgWarning = ReadBool("Messages", "Warning", d.msgWarning);
 		g_s.msgPaid = ReadBool("Messages", "Paid", d.msgPaid);
 		g_s.msgReported = ReadBool("Messages", "Reported", d.msgReported);
-		spdlog::info("Settings: {} s to pay, price {}% of the bounty (at least {} gold); steal {}, pickpocket {}, trespass {}; glow {}; no jail on paying a fine {}, pay instead of arrest {}",
-			g_s.windowSeconds, g_s.pricePercent, g_s.minimumPrice, g_s.steal, g_s.pickpocket, g_s.trespass, g_s.glow, g_s.noJailOnPayFine, g_s.payInsteadOfArrest);
+		spdlog::info("Settings: {} s to pay, price {}% of the bounty (at least {} gold); steal {}, pickpocket {}, trespass {}; glow {}; no jail on paying a fine {}",
+			g_s.windowSeconds, g_s.pricePercent, g_s.minimumPrice, g_s.steal, g_s.pickpocket, g_s.trespass, g_s.glow, g_s.noJailOnPayFine);
 	}
 
 	void Save()
@@ -47,7 +46,6 @@ namespace Config
 		WriteBool("Crimes", "Pickpocket", g_s.pickpocket);
 		WriteBool("Crimes", "Trespass", g_s.trespass);
 		WriteBool("Fines", "NoJailOnPayFine", g_s.noJailOnPayFine);
-		WriteBool("Fines", "PayInsteadOfArrest", g_s.payInsteadOfArrest);
 		WriteBool("Witnesses", "Glow", g_s.glow);
 		WriteBool("Messages", "Seen", g_s.msgSeen);
 		WriteBool("Messages", "Warning", g_s.msgWarning);
