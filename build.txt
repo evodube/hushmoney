@@ -1,0 +1,11 @@
+
+  CommonLibSSE.vcxproj -> D:\a\hushmoney\hushmoney\build\extern\CommonLibSSE-NG\Release\CommonLibSSE.lib
+  __HushMoneyPlugin.cpp
+  Config.cpp
+  Fines.cpp
+  Hush.cpp
+  Menu.cpp
+  main.cpp
+  Generating Code...
+     Creating library D:/a/hushmoney/hushmoney/build/Release/HushMoney.lib and object D:/a/hushmoney/hushmoney/build/Release/HushMoney.exp
+  HushMoney.vcxproj -> D:\a\hushmoney\hushmoney\build\Release\HushMoney.dll
