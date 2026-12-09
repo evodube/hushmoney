@@ -1,0 +1,849 @@
+// Hush Money - pay off the witness before they tell the guards, in Skyrim Special Edition.
+// Copyright (C) 2026 evodube. GPL-3.0 (LICENSE.txt).
+//
+// How it works:
+//   - Every frame (the player's Update) it watches the player's non-violent bounty with every crime faction. When it
+//     goes up, the rise is taken straight back off and held: the guards don't know yet.
+//   - The game files each crime in its crime lists (ProcessLists::globalCrimes, one list per crime type) with everyone
+//     who knows of it. A new steal / pickpocket / trespass crime of the same crime faction names the witnesses.
+//       a guard among them, or the crime type switched off: the bounty goes back on at once, as the game had it
+//       no crime turns up within half a second (a quest's bounty, say): the same
+//       otherwise each witness waits, glowing gold, in HM_WitnessFaction (which shows their dialogue) for 15 seconds
+//   - Talking to a witness stops their clock. "Here's 50 gold..." hands them the gold (it's theirs now: pickpocket it
+//     back if you dare); "I don't have that much" or "I'm not paying" sends them to the guards, as does running out
+//     the clock. Every witness of a crime has to be paid: the first to report puts the whole bounty on.
+//   - A witness who dies takes it to the grave, as in the game (and the game's own "witness died" bounty removal is
+//     kept off the rest of your bounty with that faction).
+//   - Saved in the co-save, so a save made while a witness waits loads with them still waiting.
+#include "Hush.h"
+#include "Config.h"
+#include "EspIds.h"
+
+namespace Hush
+{
+	namespace
+	{
+		using CrimeType = RE::PackageNS::CRIME_TYPE;
+
+		constexpr std::uint32_t kCosaveId = 'HUSH';
+		constexpr std::uint32_t kRecReports = 'REPT';
+		constexpr std::uint32_t kCosaveVersion = 1;
+
+		constexpr float kMatchSeconds = 0.5f;       // how long a bounty rise waits for its crime to turn up
+		constexpr float kCrimeSeconds = 1.0f;       // how long a new crime waits for its bounty rise
+		constexpr float kDeathGuardSeconds = 3.0f;  // after a witness dies: the game's bounty removal is undone
+		constexpr float kWarnAt = 5.0f;             // "about to tell the guards" with this many seconds left
+		constexpr float kRecheckEvery = 1.0f;       // glow and faction upkeep
+
+		struct Witness
+		{
+			RE::ActorHandle handle;
+			RE::FormID      formID = 0;
+			std::string     name;          // (kept: an unloaded witness can't be asked)
+			bool            female = false;
+			float           left = 0.0f;
+			bool            done = false;  // paid, or dead
+			bool            talking = false;
+			bool            warned = false;
+		};
+
+		struct Report
+		{
+			RE::TESFaction*      faction = nullptr;
+			int                  bounty = 0;  // what they'd report
+			CrimeType            type = CrimeType::kSteal;
+			std::vector<Witness> witnesses;
+		};
+
+		struct Withheld  // a bounty rise taken back off, waiting for its crime
+		{
+			RE::TESFaction* faction;
+			int             gold;
+			float           age;
+		};
+
+		struct Silenced  // a witness who was paid: if they die later, the game would take their crime off your bounty
+		{
+			RE::ActorHandle handle;
+			RE::TESFaction* faction;
+		};
+
+		struct NewCrime  // a crime that turned up in the game's lists, waiting for its bounty rise
+		{
+			RE::Crime* crime;
+			CrimeType  type;
+			float      age;
+		};
+
+		std::mutex g_mtx;
+
+		// forms
+		RE::TESFaction*      g_faction = nullptr;
+		RE::TESGlobal*       g_price = nullptr;
+		RE::TESEffectShader* g_glow = nullptr;
+		RE::TESTopic*        g_topicPay = nullptr;
+		RE::TESTopic*        g_topicBroke = nullptr;
+		RE::TESBoundObject*  g_gold = nullptr;
+		RE::FormID           g_infoPay[2]{};
+		RE::FormID           g_infoReport[2]{};  // Broke, Refuse
+		bool                 g_ready = false;
+
+		// state
+		std::vector<Report>                             g_reports;
+		std::vector<Withheld>                           g_withheld;
+		std::vector<NewCrime>                           g_newCrimes;
+		std::vector<Silenced>                           g_silenced;
+		std::unordered_set<RE::Crime*>                  g_seenCrimes;
+		std::unordered_map<RE::TESFaction*, int>        g_lastBounty;  // non-violent, as it stood after last frame
+		std::unordered_map<RE::TESFaction*, float>      g_deathGuard;
+		bool                                            g_primed = false;  // the first frame after a load only looks
+		bool                                            g_inGame = false;
+		float                                           g_recheck = 0.0f;
+		int                                             g_shownPrice = -1;
+
+		// ---------------------------------------------------------------- helpers
+		// Debug.Notification (CommonLib's own isn't in this commit)
+		void Notify(const std::string& a_text)
+		{
+			auto* vm = RE::BSScript::Internal::VirtualMachine::GetSingleton();
+			if (!vm) {
+				return;
+			}
+			auto*                                                    args = RE::MakeFunctionArguments(RE::BSFixedString(a_text));
+			RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor> cb;
+			vm->DispatchStaticCall("Debug", "Notification", args, cb);
+		}
+
+		std::string Name(RE::Actor* a)
+		{
+			const char* n = a ? a->GetDisplayFullName() : nullptr;
+			return n && *n ? n : "Someone";
+		}
+
+		bool Female(RE::Actor* a)
+		{
+			auto* base = a ? a->GetActorBase() : nullptr;
+			return base && base->GetSex() == RE::SEX::kFemale;
+		}
+		const char* Her(RE::Actor* a) { return Female(a) ? "her" : "him"; }
+		const char* She(RE::Actor* a) { return Female(a) ? "she" : "he"; }
+		const char* SheCap(RE::Actor* a) { return Female(a) ? "She" : "He"; }
+
+		const char* Saw(CrimeType a_type)
+		{
+			switch (a_type) {
+			case CrimeType::kPickpocket:
+				return "caught you picking pockets";
+			case CrimeType::kTrespass:
+				return "caught you trespassing";
+			default:
+				return "saw you steal";
+			}
+		}
+
+		const char* CrimeWord(CrimeType a_type)
+		{
+			switch (a_type) {
+			case CrimeType::kPickpocket:
+				return "pickpocket";
+			case CrimeType::kTrespass:
+				return "trespass";
+			default:
+				return "steal";
+			}
+		}
+
+		bool Covered(CrimeType a_type)
+		{
+			const auto& c = Config::Get();
+			switch (a_type) {
+			case CrimeType::kSteal:
+				return c.steal;
+			case CrimeType::kPickpocket:
+				return c.pickpocket;
+			case CrimeType::kTrespass:
+				return c.trespass;
+			default:
+				return false;
+			}
+		}
+
+		int Price(const Report& a_r)
+		{
+			const auto& c = Config::Get();
+			const int   p = static_cast<int>(std::lround(static_cast<double>(a_r.bounty) * c.pricePercent / 100.0));
+			return (std::max)(p, c.minimumPrice);
+		}
+
+		int Bounty(RE::PlayerCharacter* a_player, RE::TESFaction* a_faction)
+		{
+			return static_cast<int>(a_player->GetNonViolentCrimeGoldValue(a_faction));
+		}
+
+		void SetBounty(RE::PlayerCharacter* a_player, RE::TESFaction* a_faction, int a_gold)
+		{
+			a_player->SetCrimeGoldValue(a_faction, false, static_cast<std::uint32_t>((std::max)(a_gold, 0)));
+			g_lastBounty[a_faction] = Bounty(a_player, a_faction);
+		}
+
+		// the bounty goes on as the game would have had it
+		void PutBack(RE::PlayerCharacter* a_player, RE::TESFaction* a_faction, int a_gold)
+		{
+			a_player->ModCrimeGoldValue(a_faction, false, a_gold);
+			g_lastBounty[a_faction] = Bounty(a_player, a_faction);
+		}
+
+		// ---------------------------------------------------------------- the glow
+		RE::ShaderReferenceEffect* FindGlow(RE::Actor* a)
+		{
+			RE::ShaderReferenceEffect* found = nullptr;
+			auto*                      pl = RE::ProcessLists::GetSingleton();
+			if (!pl || !g_glow || !a) {
+				return nullptr;
+			}
+			const auto handle = a->GetHandle().native_handle();
+			pl->ForEachShaderEffect([&](RE::ShaderReferenceEffect* e) {
+				if (e && e->effectData == g_glow && !e->finished && e->target.native_handle() == handle) {
+					found = e;
+					return RE::BSContainer::ForEachResult::kStop;
+				}
+				return RE::BSContainer::ForEachResult::kContinue;
+			});
+			return found;
+		}
+
+		void Glow(RE::Actor* a, bool a_on)
+		{
+			if (!a || !g_glow) {
+				return;
+			}
+			auto* e = FindGlow(a);
+			if (a_on && !e && a->Is3DLoaded()) {
+				a->ApplyEffectShader(g_glow, -1.0f);
+			} else if (!a_on && e) {
+				e->finished = true;
+			}
+		}
+
+		// a witness stops waiting: out of the faction (no more dialogue) and no glow
+		void Release(Witness& w)
+		{
+			w.done = true;
+			w.talking = false;
+			if (auto a = w.handle.get()) {
+				a->RemoveFromFaction(g_faction);
+				Glow(a.get(), false);
+			}
+		}
+
+		void Wait(Witness& w)
+		{
+			if (auto a = w.handle.get()) {
+				if (!a->IsInFaction(g_faction)) {
+					a->AddToFaction(g_faction, 0);
+				}
+				Glow(a.get(), Config::Get().glow);
+			}
+		}
+
+		// a witness tells the guards: the whole bounty goes on, and the others needn't be paid any more
+		void Reported(RE::PlayerCharacter* a_player, Report& r, const Witness& a_who)
+		{
+			PutBack(a_player, r.faction, r.bounty);
+			for (auto& w : r.witnesses) {
+				if (!w.done) {
+					Release(w);
+				}
+			}
+			spdlog::info("{} ({:08X}) reported the crime: {} gold bounty with {:08X}", a_who.name, a_who.formID, r.bounty, r.faction->GetFormID());
+			if (Config::Get().msgReported) {
+				Notify(fmt::format("{} told the guards. Bounty: {} gold.", a_who.name, r.bounty));
+			}
+			r.bounty = 0;
+		}
+
+		Report* FindReport(RE::Actor* a, Witness** a_witness = nullptr)
+		{
+			if (!a) {
+				return nullptr;
+			}
+			const auto h = a->GetHandle().native_handle();
+			for (auto& r : g_reports) {
+				for (auto& w : r.witnesses) {
+					if (!w.done && w.handle.native_handle() == h) {
+						if (a_witness) {
+							*a_witness = &w;
+						}
+						return &r;
+					}
+				}
+			}
+			return nullptr;
+		}
+
+		// ---------------------------------------------------------------- each frame
+		void ScanCrimes(float a_delta)
+		{
+			auto* pl = RE::ProcessLists::GetSingleton();
+			if (!pl) {
+				return;
+			}
+			std::unordered_set<RE::Crime*> now;
+			for (const auto type : { CrimeType::kSteal, CrimeType::kPickpocket, CrimeType::kTrespass }) {
+				auto* list = pl->globalCrimes[type];
+				if (!list) {
+					continue;
+				}
+				for (auto* c : *list) {
+					if (!c) {
+						continue;
+					}
+					now.insert(c);
+					if (g_primed && !g_seenCrimes.contains(c)) {
+						g_newCrimes.push_back({ c, type, 0.0f });
+					}
+				}
+			}
+			g_seenCrimes = std::move(now);
+			for (auto& n : g_newCrimes) {
+				n.age += a_delta;
+			}
+			std::erase_if(g_newCrimes, [](const NewCrime& n) { return n.age > kCrimeSeconds || !g_seenCrimes.contains(n.crime); });
+		}
+
+		// A witness of a crime lies dead (waiting, or paid before): the game takes a crime off the bounty once its
+		// witnesses are dead, and we'd already taken it off, so for a few seconds the faction's bounty doesn't drop.
+		void GuardDeaths()
+		{
+			for (auto& r : g_reports) {
+				for (auto& w : r.witnesses) {
+					if (!w.done && r.bounty > 0) {
+						auto ptr = w.handle.get();
+						if (ptr && ptr->IsDead()) {
+							g_deathGuard[r.faction] = kDeathGuardSeconds;
+						}
+					}
+				}
+			}
+			std::erase_if(g_silenced, [](const Silenced& x) {
+				auto ptr = x.handle.get();
+				if (ptr && ptr->IsDead()) {
+					g_deathGuard[x.faction] = kDeathGuardSeconds;
+					return true;
+				}
+				return false;
+			});
+		}
+
+		void WatchBounty(RE::PlayerCharacter* a_player, float a_delta)
+		{
+			for (auto it = g_deathGuard.begin(); it != g_deathGuard.end();) {
+				it->second -= a_delta;
+				it = it->second <= 0.0f ? g_deathGuard.erase(it) : std::next(it);
+			}
+			GuardDeaths();
+
+			std::vector<RE::TESFaction*> factions;
+			for (auto& entry : a_player->GetCrimeValue().crimeGoldMap) {
+				factions.push_back(const_cast<RE::TESFaction*>(entry.first));
+			}
+			for (auto* f : factions) {
+				if (!f) {
+					continue;
+				}
+				const int  now = Bounty(a_player, f);
+				const auto last = g_lastBounty.find(f);
+				const int  before = last != g_lastBounty.end() ? last->second : 0;
+				if (!g_primed) {
+					g_lastBounty[f] = now;
+				} else if (now > before) {
+					// held back until we know who saw it
+					g_withheld.push_back({ f, now - before, 0.0f });
+					SetBounty(a_player, f, before);
+				} else if (now < before && g_deathGuard.contains(f)) {
+					// the game taking a dead witness's crime off a bounty we'd already taken it off
+					spdlog::info("Kept {} gold of bounty with {:08X} the game took off for a dead witness", before - now, f->GetFormID());
+					SetBounty(a_player, f, before);
+				} else {
+					g_lastBounty[f] = now;
+				}
+			}
+		}
+
+		void Seen(RE::TESFaction* a_faction, int a_gold, CrimeType a_type, std::vector<RE::Actor*>& a_witnesses)
+		{
+			const float window = static_cast<float>(Config::Get().windowSeconds);
+			// a witness already waiting for this faction: the new crime goes on their report and their clock starts over
+			Report* r = nullptr;
+			for (auto* a : a_witnesses) {
+				if (auto* found = FindReport(a); found && found->faction == a_faction) {
+					r = found;
+					break;
+				}
+			}
+			const bool more = r != nullptr;
+			if (!r) {
+				r = &g_reports.emplace_back();
+				r->faction = a_faction;
+				r->type = a_type;
+			}
+			r->bounty += a_gold;
+			for (auto* a : a_witnesses) {
+				Witness* w = nullptr;
+				if (FindReport(a, &w) != r || !w) {
+					w = &r->witnesses.emplace_back();
+					w->handle = a->GetHandle();
+					w->formID = a->GetFormID();
+					w->name = Name(a);
+					w->female = Female(a);
+				}
+				w->left = window;
+				w->warned = false;
+				Wait(*w);
+			}
+			const int price = Price(*r);
+			spdlog::info("{} gold bounty with {:08X} held: {} witness{} ({}), {} gold to hush each", r->bounty, a_faction->GetFormID(),
+				a_witnesses.size(), a_witnesses.size() == 1 ? "" : "es", Name(a_witnesses.front()), price);
+			if (Config::Get().msgSeen) {
+				auto* a = a_witnesses.front();
+				if (more) {
+					Notify(fmt::format("{} saw that too. {} price is now {} gold.", Name(a), Female(a) ? "Her" : "His", price));
+				} else if (a_witnesses.size() == 1) {
+					Notify(fmt::format("{} {}! Pay {} off within {} seconds before {} tells the guards.", Name(a), Saw(a_type), Her(a),
+						Config::Get().windowSeconds, She(a)));
+				} else {
+					Notify(fmt::format("{} and {} other{} {}! Pay them off within {} seconds before they tell the guards.", Name(a),
+						a_witnesses.size() - 1, a_witnesses.size() == 2 ? "" : "s", Saw(a_type), Config::Get().windowSeconds));
+				}
+			}
+		}
+
+		void Match(RE::PlayerCharacter* a_player, float a_delta)
+		{
+			for (auto it = g_withheld.begin(); it != g_withheld.end();) {
+				it->age += a_delta;
+				bool       guard = false, found = false;
+				CrimeType  type = CrimeType::kSteal;
+				std::vector<RE::Actor*> witnesses;
+				for (auto n = g_newCrimes.begin(); n != g_newCrimes.end();) {
+					auto* c = n->crime;
+					if (c->crimeFaction != it->faction && c->unk58 != it->faction) {
+						++n;
+						continue;
+					}
+					std::vector<RE::Actor*> those;
+					bool                    guardHere = false;
+					{
+						RE::BSReadLockGuard lk(c->lock);
+						for (auto& h : c->actorsKnowOfCrime) {
+							auto ptr = h.get();
+							auto* a = ptr.get();
+							if (!a || a == a_player || a->IsDead() || a->IsPlayerTeammate()) {
+								continue;
+							}
+							if (a->IsGuard()) {
+								guardHere = true;
+							} else if (std::find(witnesses.begin(), witnesses.end(), a) == witnesses.end()) {
+								those.push_back(a);
+							}
+						}
+					}
+					if (those.empty() && !guardHere) {
+						++n;  // nobody on it yet: it may fill in a moment
+						continue;
+					}
+					found = true;
+					guard = guard || guardHere;
+					type = n->type;
+					witnesses.insert(witnesses.end(), those.begin(), those.end());
+					n = g_newCrimes.erase(n);
+				}
+
+				if (found && (guard || !Covered(type) || witnesses.empty())) {
+					spdlog::info("{} gold bounty with {:08X} left to the game ({})", it->gold, it->faction->GetFormID(),
+						guard ? "a guard saw it" : !Covered(type) ? fmt::format("{} is switched off", CrimeWord(type)) : "no one to pay");
+					PutBack(a_player, it->faction, it->gold);
+					it = g_withheld.erase(it);
+				} else if (found) {
+					Seen(it->faction, it->gold, type, witnesses);
+					it = g_withheld.erase(it);
+				} else if (it->age > kMatchSeconds) {
+					spdlog::info("{} gold bounty with {:08X} left to the game (no witnessed crime turned up)", it->gold, it->faction->GetFormID());
+					PutBack(a_player, it->faction, it->gold);
+					it = g_withheld.erase(it);
+				} else {
+					++it;
+				}
+			}
+		}
+
+		void Tick(RE::PlayerCharacter* a_player, float a_delta)
+		{
+			auto*           ui = RE::UI::GetSingleton();
+			auto*           topics = RE::MenuTopicManager::GetSingleton();
+			const bool      inDialogue = ui && topics && ui->IsMenuOpen(RE::DialogueMenu::MENU_NAME);
+			const auto      speaker = inDialogue ? topics->speaker.native_handle() : 0;
+			const bool      recheck = (g_recheck -= a_delta) <= 0.0f;
+			if (recheck) {
+				g_recheck = kRecheckEvery;
+			}
+
+			for (auto& r : g_reports) {
+				for (auto& w : r.witnesses) {
+					if (w.done || r.bounty <= 0) {
+						continue;
+					}
+					auto ptr = w.handle.get();
+					auto* a = ptr.get();  // (none: unloaded, out of reach; the clock runs on)
+					if (a && a->IsDead()) {
+						spdlog::info("{} ({:08X}) died: the crime goes with them", w.name, w.formID);
+						Release(w);
+						g_deathGuard[r.faction] = kDeathGuardSeconds;
+						continue;
+					}
+					if (a && speaker && speaker == a->GetHandle().native_handle()) {
+						w.talking = true;  // the clock stops while you talk
+						continue;
+					}
+					w.talking = false;
+					w.left -= a_delta;
+					if (recheck) {
+						Wait(w);  // (their 3D may have loaded again, or a save restored them)
+					}
+					if (!w.warned && w.left <= kWarnAt && w.left > 0.0f) {
+						w.warned = true;
+						if (Config::Get().msgWarning) {
+							Notify(fmt::format("{} is about to tell the guards!", w.name));
+						}
+					}
+					if (w.left <= 0.0f) {
+						Reported(a_player, r, w);
+						break;
+					}
+				}
+			}
+			// done with: every witness paid or dead (the bounty's gone for good), or reported
+			std::erase_if(g_reports, [](const Report& r) {
+				return r.bounty <= 0 || std::all_of(r.witnesses.begin(), r.witnesses.end(), [](const Witness& w) { return w.done; });
+			});
+
+			// anyone loaded still in the faction who isn't waiting any more (a save from before, say) leaves it
+			if (recheck && g_faction) {
+				if (auto* pl = RE::ProcessLists::GetSingleton()) {
+					for (auto& h : pl->highActorHandles) {
+						auto ptr = h.get();
+						auto* a = ptr.get();
+						if (a && a->IsInFaction(g_faction) && !FindReport(a)) {
+							a->RemoveFromFaction(g_faction);
+							Glow(a, false);
+						}
+					}
+				}
+			}
+		}
+
+		// the price of whoever you're looking at or talking to: in HM_Price (the dialogue's gold check) and the topics
+		void ShowPrice()
+		{
+			RE::ObjectRefHandle focus;
+			auto*               ui = RE::UI::GetSingleton();
+			auto*               topics = RE::MenuTopicManager::GetSingleton();
+			if (ui && topics && ui->IsMenuOpen(RE::DialogueMenu::MENU_NAME)) {
+				focus = topics->speaker;
+			} else if (auto* pick = RE::CrosshairPickData::GetSingleton()) {
+				focus = pick->GetActiveTarget();
+			}
+			auto  ref = focus.get();
+			auto* a = ref ? ref->As<RE::Actor>() : nullptr;
+			auto* r = FindReport(a);
+			if (!r) {
+				return;
+			}
+			const int price = Price(*r);
+			if (price == g_shownPrice) {
+				return;
+			}
+			g_shownPrice = price;
+			g_price->value = static_cast<float>(price);
+			g_topicPay->fullName = fmt::format("Here's {} gold. You didn't see anything.", price).c_str();
+			g_topicBroke->fullName = fmt::format("I don't have {} gold on me.", price).c_str();
+		}
+
+		void OnFrame(float a_delta)
+		{
+			if (!g_ready || !g_inGame) {
+				return;
+			}
+			auto* player = RE::PlayerCharacter::GetSingleton();
+			if (!player || player->IsDead()) {
+				return;
+			}
+			std::lock_guard lk(g_mtx);
+			ScanCrimes(a_delta);
+			WatchBounty(player, a_delta);
+			g_primed = true;
+			Match(player, a_delta);
+			Tick(player, a_delta);
+			ShowPrice();
+		}
+
+		struct PlayerUpdate
+		{
+			static void thunk(RE::PlayerCharacter* a_this, float a_delta)
+			{
+				func(a_this, a_delta);
+				OnFrame(a_delta);
+			}
+			static inline REL::Relocation<decltype(thunk)> func;
+		};
+
+		// ---------------------------------------------------------------- the dialogue
+		void Pay(RE::FormID a_speaker)
+		{
+			auto* player = RE::PlayerCharacter::GetSingleton();
+			auto* a = RE::TESForm::LookupByID<RE::Actor>(a_speaker);
+			if (!player || !a) {
+				return;
+			}
+			std::lock_guard lk(g_mtx);
+			Witness*        w = nullptr;
+			auto*           r = FindReport(a, &w);
+			if (!r || !w) {
+				return;
+			}
+			const int price = Price(*r);
+			if (player->GetGoldAmount() < price) {
+				Reported(player, *r, *w);
+				return;
+			}
+			player->RemoveItem(g_gold, price, RE::ITEM_REMOVE_REASON::kRemove, nullptr, a);  // it's theirs now
+			Release(*w);
+			if (g_silenced.size() >= 256) {
+				g_silenced.erase(g_silenced.begin());
+			}
+			g_silenced.push_back({ w->handle, r->faction });
+			const auto left = std::count_if(r->witnesses.begin(), r->witnesses.end(), [](const Witness& x) { return !x.done; });
+			spdlog::info("Paid {} {} gold; {} witness{} still waiting", Name(a), price, left, left == 1 ? "" : "es");
+			if (Config::Get().msgPaid) {
+				if (left) {
+					Notify(fmt::format("{} takes the {} gold. {} more saw it.", Name(a), price, left));
+				} else {
+					Notify(fmt::format("{} takes the {} gold. {} saw nothing.", Name(a), price, SheCap(a)));
+				}
+			}
+		}
+
+		void Refused(RE::FormID a_speaker)
+		{
+			auto* player = RE::PlayerCharacter::GetSingleton();
+			auto* a = RE::TESForm::LookupByID<RE::Actor>(a_speaker);
+			if (!player || !a) {
+				return;
+			}
+			std::lock_guard lk(g_mtx);
+			Witness*        w = nullptr;
+			if (auto* r = FindReport(a, &w); r && w) {
+				Reported(player, *r, *w);
+			}
+		}
+
+		class TopicSink : public RE::BSTEventSink<RE::TESTopicInfoEvent>
+		{
+		public:
+			static TopicSink* Get()
+			{
+				static TopicSink s;
+				return &s;
+			}
+
+			RE::BSEventNotifyControl ProcessEvent(const RE::TESTopicInfoEvent* a_event, RE::BSTEventSource<RE::TESTopicInfoEvent>*) override
+			{
+				if (!a_event || !a_event->speakerRef || a_event->type != RE::TESTopicInfoEvent::TopicInfoEventType::kTopicBegin) {
+					return RE::BSEventNotifyControl::kContinue;
+				}
+				const auto info = a_event->topicInfoFormID;
+				const auto speaker = a_event->speakerRef->GetFormID();
+				if (info == g_infoPay[0] || info == g_infoPay[1]) {
+					SKSE::GetTaskInterface()->AddTask([speaker] { Pay(speaker); });
+				} else if (info == g_infoReport[0] || info == g_infoReport[1]) {
+					SKSE::GetTaskInterface()->AddTask([speaker] { Refused(speaker); });
+				}
+				return RE::BSEventNotifyControl::kContinue;
+			}
+		};
+
+		// ---------------------------------------------------------------- the co-save
+		void OnSave(SKSE::SerializationInterface* a_intfc)
+		{
+			std::lock_guard lk(g_mtx);
+			if (!a_intfc->OpenRecord(kRecReports, kCosaveVersion)) {
+				return;
+			}
+			// withheld rises still looking for their crime are saved as reports without witnesses: they go back on at load
+			a_intfc->WriteRecordData(static_cast<std::uint32_t>(g_reports.size() + g_withheld.size()));
+			for (const auto& r : g_reports) {
+				a_intfc->WriteRecordData(r.faction->GetFormID());
+				a_intfc->WriteRecordData(static_cast<std::int32_t>(r.bounty));
+				a_intfc->WriteRecordData(static_cast<std::uint32_t>(r.type));
+				std::uint32_t n = 0;
+				for (const auto& w : r.witnesses) {
+					n += w.done ? 0 : 1;
+				}
+				a_intfc->WriteRecordData(n);
+				for (const auto& w : r.witnesses) {
+					if (!w.done) {
+						a_intfc->WriteRecordData(w.formID);
+						a_intfc->WriteRecordData(w.left);
+					}
+				}
+			}
+			for (const auto& h : g_withheld) {
+				a_intfc->WriteRecordData(h.faction->GetFormID());
+				a_intfc->WriteRecordData(static_cast<std::int32_t>(h.gold));
+				a_intfc->WriteRecordData(static_cast<std::uint32_t>(CrimeType::kSteal));
+				a_intfc->WriteRecordData(std::uint32_t{ 0 });
+			}
+		}
+
+		void Clear()
+		{
+			g_reports.clear();
+			g_withheld.clear();
+			g_newCrimes.clear();
+			g_silenced.clear();
+			g_seenCrimes.clear();
+			g_lastBounty.clear();
+			g_deathGuard.clear();
+			g_primed = false;
+			g_shownPrice = -1;
+		}
+
+		void OnRevert(SKSE::SerializationInterface*)
+		{
+			std::lock_guard lk(g_mtx);
+			Clear();
+			g_inGame = false;
+		}
+
+		void OnLoad(SKSE::SerializationInterface* a_intfc)
+		{
+			std::lock_guard lk(g_mtx);
+			std::uint32_t   type, version, length;
+			while (a_intfc->GetNextRecordInfo(type, version, length)) {
+				if (type != kRecReports || version != kCosaveVersion) {
+					continue;
+				}
+				std::uint32_t count = 0;
+				a_intfc->ReadRecordData(count);
+				for (std::uint32_t i = 0; i < count; ++i) {
+					RE::FormID    fac = 0;
+					std::int32_t  bounty = 0;
+					std::uint32_t crime = 0, n = 0;
+					a_intfc->ReadRecordData(fac);
+					a_intfc->ReadRecordData(bounty);
+					a_intfc->ReadRecordData(crime);
+					a_intfc->ReadRecordData(n);
+					Report r;
+					r.faction = a_intfc->ResolveFormID(fac, fac) ? RE::TESForm::LookupByID<RE::TESFaction>(fac) : nullptr;
+					r.bounty = bounty;
+					r.type = static_cast<CrimeType>(crime);
+					for (std::uint32_t k = 0; k < n; ++k) {
+						RE::FormID ref = 0;
+						float      left = 0.0f;
+						a_intfc->ReadRecordData(ref);
+						a_intfc->ReadRecordData(left);
+						auto* a = a_intfc->ResolveFormID(ref, ref) ? RE::TESForm::LookupByID<RE::Actor>(ref) : nullptr;
+						if (a) {
+							Witness w;
+							w.handle = a->GetHandle();
+							w.formID = ref;
+							w.name = Name(a);
+							w.female = Female(a);
+							w.left = left;
+							r.witnesses.push_back(w);
+						}
+					}
+					if (!r.faction) {
+						continue;
+					}
+					if (r.witnesses.empty()) {
+						g_withheld.push_back({ r.faction, r.bounty, kMatchSeconds });  // goes straight back on
+					} else {
+						g_reports.push_back(std::move(r));
+					}
+				}
+			}
+			spdlog::info("Loaded: {} crime{} with witnesses waiting", g_reports.size(), g_reports.size() == 1 ? "" : "s");
+		}
+	}
+
+	void Install()
+	{
+		auto* ser = SKSE::GetSerializationInterface();
+		ser->SetUniqueID(kCosaveId);
+		ser->SetSaveCallback(OnSave);
+		ser->SetLoadCallback(OnLoad);
+		ser->SetRevertCallback(OnRevert);
+
+		REL::Relocation<std::uintptr_t> vtbl{ RE::VTABLE_PlayerCharacter[0] };
+		PlayerUpdate::func = vtbl.write_vfunc(0xAD, PlayerUpdate::thunk);
+		spdlog::info("Hooked the player's update");
+	}
+
+	void OnDataLoaded()
+	{
+		auto* dh = RE::TESDataHandler::GetSingleton();
+		auto  local = [&](RE::FormID a_id) { return dh ? dh->LookupForm(a_id, EspIds::kPlugin) : nullptr; };
+		auto  id = [&](RE::FormID a_id) { auto* f = local(a_id); return f ? f->GetFormID() : 0; };
+		g_faction = local(EspIds::kWitnessFaction) ? local(EspIds::kWitnessFaction)->As<RE::TESFaction>() : nullptr;
+		g_price = local(EspIds::kPrice) ? local(EspIds::kPrice)->As<RE::TESGlobal>() : nullptr;
+		g_glow = local(EspIds::kGlow) ? local(EspIds::kGlow)->As<RE::TESEffectShader>() : nullptr;
+		g_topicPay = local(EspIds::kTopicPay) ? local(EspIds::kTopicPay)->As<RE::TESTopic>() : nullptr;
+		g_topicBroke = local(EspIds::kTopicBroke) ? local(EspIds::kTopicBroke)->As<RE::TESTopic>() : nullptr;
+		g_infoPay[0] = id(EspIds::kInfoPay1);
+		g_infoPay[1] = id(EspIds::kInfoPay2);
+		g_infoReport[0] = id(EspIds::kInfoBroke1);
+		g_infoReport[1] = id(EspIds::kInfoRefuse1);
+		g_gold = RE::TESForm::LookupByID<RE::TESBoundObject>(EspIds::kGold);
+		g_ready = g_faction && g_price && g_glow && g_topicPay && g_topicBroke && g_gold && g_infoPay[0] && g_infoPay[1] &&
+		          g_infoReport[0] && g_infoReport[1];
+		if (!g_ready) {
+			spdlog::critical("{} is missing or out of date: Hush Money does nothing (enable it in your load order)", EspIds::kPlugin);
+			return;
+		}
+		RE::ScriptEventSourceHolder::GetSingleton()->AddEventSink<RE::TESTopicInfoEvent>(TopicSink::Get());
+		spdlog::info("Ready");
+	}
+
+	void OnGameLoaded()
+	{
+		std::lock_guard lk(g_mtx);
+		g_inGame = true;
+		g_primed = false;  // the next frame takes the bounties and crimes as they stand
+		g_recheck = 0.0f;
+		g_shownPrice = -1;
+	}
+
+	Status Snapshot()
+	{
+		Status          st;
+		std::lock_guard lk(g_mtx);
+		st.ready = g_ready && g_inGame;
+		for (const auto& r : g_reports) {
+			for (const auto& w : r.witnesses) {
+				if (w.done) {
+					continue;
+				}
+				WitnessRow row;
+				row.name = w.name;
+				row.crime = CrimeWord(r.type);
+				row.price = Price(r);
+				row.bounty = r.bounty;
+				row.secondsLeft = (std::max)(0.0f, w.left);
+				row.talking = w.talking;
+				st.witnesses.push_back(std::move(row));
+			}
+		}
+		return st;
+	}
+}

@@ -1,0 +1,7 @@
+HM_Quest_HM_Hello_00000830_1.wav 2.0
+HM_Quest_HM_Hello_00000831_1.wav 2.2
+HM_Quest_HM_Hello_00000832_1.wav 2.6
+HM_Quest_HM_Pay_00000833_1.wav 2.4
+HM_Quest_HM_Pay_00000834_1.wav 2.6
+HM_Quest_HM_Broke_00000835_1.wav 3.0
+HM_Quest_HM_Refuse_00000836_1.wav 2.6
