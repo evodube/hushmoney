@@ -6,7 +6,8 @@
 //     goes up, the rise is taken straight back off and held: the guards don't know yet.
 //   - The game files each crime in its crime lists (ProcessLists::globalCrimes, one list per crime type) with everyone
 //     who knows of it. A new steal / pickpocket / trespass crime of the same crime faction names the witnesses.
-//       a guard among them, or the crime type switched off: the bounty goes back on at once, as the game had it
+//       a guard nearby among them, the victim among them (the owner of what was taken never takes a bribe), or the
+//       crime type switched off: the bounty goes back on at once, as the game had it; only bystanders can be paid
 //       no crime turns up within half a second (a quest's bounty, say): the same
 //       otherwise each witness waits, glowing gold, in HM_WitnessFaction (which shows their dialogue) for 15 seconds
 //   - Talking to a witness stops the clock (every witness's, if several saw it). "Here's 50 gold..." hands them the gold (it's theirs now: pickpocket it
@@ -41,6 +42,7 @@ namespace Hush
 		constexpr float kDeathGuardSeconds = 3.0f;  // after a witness dies: the game's bounty removal is undone
 		constexpr float kWarnAt = 5.0f;             // "about to tell the guards" with this many seconds left
 		constexpr float kRecheckEvery = 1.0f;       // glow and faction upkeep
+		constexpr float kGuardSightRange = 3000.0f; // outside, a guard further off than this didn't see it
 
 		struct Witness
 		{
@@ -112,6 +114,9 @@ namespace Hush
 		RE::TESEffectShader* g_glow = nullptr;
 		RE::TESTopic*        g_topicPay = nullptr;
 		RE::TESTopic*        g_topicBroke = nullptr;
+		RE::TESTopic*        g_topicBounty = nullptr;
+		RE::TESGlobal*       g_guardBounty = nullptr;
+		RE::FormID           g_infoBounty = 0;
 		RE::TESBoundObject*  g_gold = nullptr;
 		RE::TESFaction*      g_guards = nullptr;  // IsGuardFaction: every hold guard is in it
 		RE::FormID           g_infoPay[2]{};
@@ -131,6 +136,7 @@ namespace Hush
 		bool                                            g_inGame = false;
 		float                                           g_recheck = 0.0f;
 		int                                             g_shownPrice = -1;
+		int                                             g_shownBounty = -1;
 
 		// ---------------------------------------------------------------- helpers
 		// Debug.Notification (CommonLib's own isn't in this commit)
@@ -499,11 +505,36 @@ namespace Hush
 			}
 		}
 
+		// The victim: the actor who owns what was taken (or is in the faction that owns it). A victim never takes a bribe.
+		bool IsOwner(RE::Actor* a, RE::TESForm* a_owner)
+		{
+			if (!a || !a_owner) {
+				return false;
+			}
+			if (auto* base = a->GetActorBase(); base && (base == a_owner || base->GetFormID() == a_owner->GetFormID())) {
+				return true;
+			}
+			auto* fac = a_owner->As<RE::TESFaction>();
+			return fac && a->IsInFaction(fac);
+		}
+
+		// A guard only counts if they could really have seen it: in the same interior as the player, or close by
+		// outside. (The game lists guards elsewhere among those who "know" of a crime too.)
+		bool GuardNearby(RE::PlayerCharacter* a_player, RE::Actor* a)
+		{
+			auto* here = a_player->GetParentCell();
+			if (here && here->IsInteriorCell()) {
+				return a->GetParentCell() == here;
+			}
+			return a->GetPosition().GetDistance(a_player->GetPosition()) < kGuardSightRange;
+		}
+
 		void Match(RE::PlayerCharacter* a_player, float a_delta)
 		{
 			for (auto it = g_withheld.begin(); it != g_withheld.end();) {
 				it->age += a_delta;
-				bool       guard = false, found = false;
+				bool       guard = false, owner = false, found = false;
+				std::string ownerName;
 				CrimeType  type = CrimeType::kSteal;
 				std::vector<RE::Actor*> witnesses;
 				std::vector<RE::Crime*> crimes;
@@ -524,16 +555,24 @@ namespace Hush
 								continue;
 							}
 							if (g_guards && a->IsInFaction(g_guards)) {  // (Actor::IsGuard's flag is set on shopkeepers too)
-								if (!guardHere) {
-									spdlog::info("Guard {} ({:08X}) knows of the crime", Name(a), a->GetFormID());
+								if (GuardNearby(a_player, a)) {
+									if (!guardHere) {
+										spdlog::info("Guard {} ({:08X}) saw the crime", Name(a), a->GetFormID());
+									}
+									guardHere = true;
 								}
-								guardHere = true;
+							} else if (IsOwner(a, c->owner)) {
+								// the victim saw it: they don't take bribes
+								if (!owner) {
+									ownerName = Name(a);
+								}
+								owner = true;
 							} else if (std::find(witnesses.begin(), witnesses.end(), a) == witnesses.end()) {
 								those.push_back(a);
 							}
 						}
 					}
-					if (those.empty() && !guardHere) {
+					if (those.empty() && !guardHere && !owner) {
 						++n;  // nobody on it yet: it may fill in a moment
 						continue;
 					}
@@ -545,9 +584,12 @@ namespace Hush
 					n = g_newCrimes.erase(n);
 				}
 
-				if (found && (guard || !Covered(type) || witnesses.empty())) {
+				if (found && (guard || owner || !Covered(type) || witnesses.empty())) {
 					spdlog::info("{} gold bounty with {:08X} left to the game ({})", it->gold, it->faction->GetFormID(),
-						guard ? "a guard saw it" : !Covered(type) ? fmt::format("{} is switched off", CrimeWord(type)) : "no one to pay");
+						guard                ? std::string("a guard saw it") :
+						owner                ? fmt::format("{}, whose it was, saw it", ownerName) :
+						!Covered(type)       ? fmt::format("{} is switched off", CrimeWord(type)) :
+						                       std::string("no one to pay"));
 					PutBack(a_player, it->faction, it->gold);
 					it = g_withheld.erase(it);
 				} else if (found) {
@@ -737,6 +779,21 @@ namespace Hush
 			}
 			auto  ref = focus.get();
 			auto* a = ref ? ref->As<RE::Actor>() : nullptr;
+
+			// a hold guard: what you owe their hold, for "I'd like to pay my bounty." (no bounty: kept out of reach)
+			if (a && g_guards && a->IsInFaction(g_guards)) {
+				auto*     player = RE::PlayerCharacter::GetSingleton();
+				auto*     hold = a->GetCrimeFaction();
+				const int owed = player && hold ? static_cast<int>(player->GetViolentCrimeGoldValue(hold) + player->GetNonViolentCrimeGoldValue(hold)) : 0;
+				if (owed != g_shownBounty) {
+					g_shownBounty = owed;
+					g_guardBounty->value = owed > 0 ? static_cast<float>(owed) : 1.0e9f;
+					if (owed > 0) {
+						g_topicBounty->fullName = fmt::format("I'd like to pay my bounty. ({} gold)", owed).c_str();
+					}
+				}
+			}
+
 			auto* r = FindReport(a);
 			if (!r) {
 				return;
@@ -828,6 +885,21 @@ namespace Hush
 			}
 		}
 
+		// "I'd like to pay my bounty." to a hold guard: the gold and the stolen goods go, and you walk free (unless
+		// NoJailOnPayFine is off, when it's the game's trip to the jail)
+		void PayBounty(RE::FormID a_speaker)
+		{
+			auto* a = RE::TESForm::LookupByID<RE::Actor>(a_speaker);
+			auto* hold = a ? a->GetCrimeFaction() : nullptr;
+			if (!hold) {
+				return;
+			}
+			spdlog::info("Paying the bounty with {:08X} to {} ({:08X})", hold->GetFormID(), Name(a), a_speaker);
+			hold->PlayerPayCrimeGold(true, !Config::Get().noJailOnPayFine);
+			std::lock_guard lk(g_mtx);
+			g_shownBounty = -1;
+		}
+
 		void Refused(RE::FormID a_speaker)
 		{
 			auto* player = RE::PlayerCharacter::GetSingleton();
@@ -862,6 +934,8 @@ namespace Hush
 					SKSE::GetTaskInterface()->AddTask([speaker] { Pay(speaker); });
 				} else if (info == g_infoReport[0] || info == g_infoReport[1]) {
 					SKSE::GetTaskInterface()->AddTask([speaker] { Refused(speaker); });
+				} else if (info == g_infoBounty) {
+					SKSE::GetTaskInterface()->AddTask([speaker] { PayBounty(speaker); });
 				}
 				return RE::BSEventNotifyControl::kContinue;
 			}
@@ -912,6 +986,7 @@ namespace Hush
 			g_deathGuard.clear();
 			g_primed = false;
 			g_shownPrice = -1;
+			g_shownBounty = -1;
 		}
 
 		void OnRevert(SKSE::SerializationInterface*)
@@ -996,6 +1071,9 @@ namespace Hush
 		g_glow = local(EspIds::kGlow) ? local(EspIds::kGlow)->As<RE::TESEffectShader>() : nullptr;
 		g_topicPay = local(EspIds::kTopicPay) ? local(EspIds::kTopicPay)->As<RE::TESTopic>() : nullptr;
 		g_topicBroke = local(EspIds::kTopicBroke) ? local(EspIds::kTopicBroke)->As<RE::TESTopic>() : nullptr;
+		g_topicBounty = local(EspIds::kTopicBounty) ? local(EspIds::kTopicBounty)->As<RE::TESTopic>() : nullptr;
+		g_guardBounty = local(EspIds::kGuardBounty) ? local(EspIds::kGuardBounty)->As<RE::TESGlobal>() : nullptr;
+		g_infoBounty = id(EspIds::kInfoBounty1);
 		g_infoPay[0] = id(EspIds::kInfoPay1);
 		g_infoPay[1] = id(EspIds::kInfoPay2);
 		g_infoReport[0] = id(EspIds::kInfoBroke1);
@@ -1003,7 +1081,7 @@ namespace Hush
 		g_gold = RE::TESForm::LookupByID<RE::TESBoundObject>(EspIds::kGold);
 		g_guards = RE::TESForm::LookupByID<RE::TESFaction>(EspIds::kGuardFaction);
 		g_ready = g_faction && g_price && g_glow && g_topicPay && g_topicBroke && g_gold && g_infoPay[0] && g_infoPay[1] &&
-		          g_infoReport[0] && g_infoReport[1];
+		          g_infoReport[0] && g_infoReport[1] && g_topicBounty && g_guardBounty && g_infoBounty;
 		if (!g_ready) {
 			spdlog::critical("{} is missing or out of date: Hush Money does nothing (enable it in your load order)", EspIds::kPlugin);
 			return;
@@ -1019,6 +1097,7 @@ namespace Hush
 		g_primed = false;  // the next frame takes the bounties and crimes as they stand
 		g_recheck = 0.0f;
 		g_shownPrice = -1;
+		g_shownBounty = -1;
 	}
 
 	Status Snapshot()

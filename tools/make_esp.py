@@ -14,6 +14,7 @@ Records:
         HM_Pay     "Here's 50 gold. You didn't see anything."   (the DLL writes the price into the topic)
         HM_Broke   "I don't have 50 gold."                       (shown instead of Pay when you're short)
         HM_Refuse  "I'm not paying you anything."                (they go straight to the guards)
+        HM_Bounty  "I'd like to pay my bounty. (92 gold)"        (any hold guard: pay and walk free, see Fines.cpp)
 Every NPC line has a silent voice file for each of the game's people voice types (tools/make_voices.py), so its
 subtitle stays up long enough to read.
 
@@ -37,14 +38,15 @@ LIFE_DETECTED = 0x00000146        # EFSH LifeDetected (Detect Life's glow)
 GOLD_GRADIENT = "Effects\\Gradients\\GradTurnMagic.dds"   # Turn Undead's golden palette
 
 # ---- our FormIDs (stable: voice files are named after the INFO ids, so never renumber; add new ones at the end)
-IDS = {"Quest": 0x800, "Price": 0x801, "Faction": 0x802, "Glow": 0x803}
+IDS = {"Quest": 0x800, "Price": 0x801, "Faction": 0x802, "Glow": 0x803, "GuardBounty": 0x804}
 TOPICS = [  # key, editor ID, kind, player's line (the DLL rewrites Pay's and Broke's with the price)
     ("pay", "HM_Pay", "top", "Here's the gold. You didn't see anything."),
     ("broke", "HM_Broke", "top", "I don't have that much on me."),
     ("refuse", "HM_Refuse", "top", "I'm not paying you anything."),
+    ("bounty", "HM_Bounty", "top", "I'd like to pay my bounty."),   # any hold guard, when you have one with their hold
 ]
-TOPIC_ID = {"pay": 0x811, "broke": 0x812, "refuse": 0x813}     # (0x810: HM_Hello, the witness's greeting, dropped)
-BRANCH_ID = {"pay": 0x821, "broke": 0x822, "refuse": 0x823}
+TOPIC_ID = {"pay": 0x811, "broke": 0x812, "refuse": 0x813, "bounty": 0x814}  # (0x810: HM_Hello, dropped)
+BRANCH_ID = {"pay": 0x821, "broke": 0x822, "refuse": 0x823, "bounty": 0x824}
 
 # INFOs: key, topic, flags, the NPC's line, emotion (type, value), seconds of silence for its voice file
 #   emotion: 0 Neutral 1 Anger 2 Disgust 3 Fear 4 Sad 5 Happy 6 Surprise
@@ -54,8 +56,9 @@ INFOS = [
     ("Pay2", "pay", RANDOM | RANDOM_END | GOODBYE, "Pleasure doing business. Our secret.", (5, 40), 2.6),
     ("Broke1", "broke", GOODBYE, "Then the guards will be glad to hear about it.", (1, 40), 3.0),
     ("Refuse1", "refuse", GOODBYE, "Suit yourself. I'm telling the guards.", (1, 50), 2.6),
+    ("Bounty1", "bounty", GOODBYE, "Your debt's paid. Now stay out of trouble.", (0, 50), 2.6),
 ]
-INFO_ID = {"Pay1": 0x833, "Pay2": 0x834, "Broke1": 0x835, "Refuse1": 0x836}   # (0x830-0x832: the greetings, dropped)
+INFO_ID = {"Pay1": 0x833, "Pay2": 0x834, "Broke1": 0x835, "Refuse1": 0x836, "Bounty1": 0x837}   # (0x830-0x832: the greetings, dropped)
 
 
 def fid(local): return M | local
@@ -108,7 +111,15 @@ def gold(op):    # the player's gold <op> the price
     return ctda(GET_ITEM_COUNT, op, fid(IDS["Price"]), GOLD, run_on=RUN_ON_REFERENCE, ref=PLAYER_REF, use_global=True)
 
 
-CONDITIONS = {"pay": witness() + gold(GE), "broke": witness() + gold(LT), "refuse": witness()}
+def guard():     # the speaker is a hold guard
+    return ctda(GET_IN_FACTION, EQ, 1, GUARD_FACTION)
+
+
+def bounty_gold():  # the player can pay their bounty with the guard's hold (the DLL keeps HM_GuardBounty sky-high without one)
+    return ctda(GET_ITEM_COUNT, GE, fid(IDS["GuardBounty"]), GOLD, run_on=RUN_ON_REFERENCE, ref=PLAYER_REF, use_global=True)
+
+
+CONDITIONS = {"pay": witness() + gold(GE), "broke": witness() + gold(LT), "refuse": witness(), "bounty": guard() + bounty_gold()}
 
 
 # ================================================================== the records
@@ -173,6 +184,10 @@ def price_global():
     return record("GLOB", fid(IDS["Price"]), sub("EDID", zstr("HM_Price")) + sub("FNAM", b"s") + sub("FLTV", f32(0)))
 
 
+def guard_bounty_global():   # the bounty the guard you're facing would take (1e9 when there's none: no topic)
+    return record("GLOB", fid(IDS["GuardBounty"]), sub("EDID", zstr("HM_GuardBounty")) + sub("FNAM", b"f") + sub("FLTV", f32(1e9)))
+
+
 def glow(vanilla):
     """The game's LifeDetected (Detect Life) shader, with Turn Undead's gold palette."""
     t, fl, d = vanilla
@@ -198,7 +213,7 @@ def load_vanilla(data):
 def build(life_detected):
     global COUNT
     COUNT = 0
-    body = (group("GLOB", price_global()) + group("FACT", faction()) + group("EFSH", glow(life_detected)) +
+    body = (group("GLOB", price_global() + guard_bounty_global()) + group("FACT", faction()) + group("EFSH", glow(life_detected)) +
             group("DIAL", dialogue()) + group("QUST", quest()) + group("DLBR", branches()))
     top_id = max([*IDS.values(), *TOPIC_ID.values(), *BRANCH_ID.values(), *INFO_ID.values()])
     hedr = struct.pack("<fiI", 1.70, COUNT, top_id + 1)
@@ -228,6 +243,7 @@ def write_ids():
         f"\tinline constexpr RE::FormID kPrice = 0x{IDS['Price']:X};",
         f"\tinline constexpr RE::FormID kWitnessFaction = 0x{IDS['Faction']:X};",
         f"\tinline constexpr RE::FormID kGlow = 0x{IDS['Glow']:X};",
+        f"\tinline constexpr RE::FormID kGuardBounty = 0x{IDS['GuardBounty']:X};",
     ]
     for k, edid, *_ in TOPICS:
         lines.append(f"\tinline constexpr RE::FormID kTopic{k.capitalize()} = 0x{TOPIC_ID[k]:X};")

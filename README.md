@@ -16,8 +16,9 @@ Works with SE 1.5.97, AE 1.6.x and 1.7.x (Steam and GOG) from one DLL. Changes n
 - **Stealing again while they wait** adds to the bounty and the price, but never buys more time: the clock is your first theft's. Pay before it runs out and everything stolen so far is forgotten.
 - **Run out the clock** and they tell the guards: the bounty goes on as the game would have had it ("Ysolda told the guards. Bounty: 25 gold."). A message warns you with 5 seconds left.
 - **More than one witness?** Pay any one of them and they all keep quiet. Talking to any of them stops all their clocks; if no one's paid, the first clock to run out sends that witness to the guards.
-- **Seen by a guard?** No second chance: reported at once, as in the game. Violent crimes (assault, murder) are left to the game too.
+- **Only bystanders can be paid off.** If the owner of what you took saw it (the shopkeeper whose shelf it was, say), or a guard nearby did, there's no second chance: reported at once, as in the game. Violent crimes (assault, murder) are left to the game too.
 - **A witness who dies** takes the crime to the grave, as in the game.
+- **Pay your bounty to any guard:** with a bounty in their hold, any guard has "I'd like to pay my bounty. (92 gold)" (when you have the gold). It takes the gold and your stolen goods and you walk free.
 - **Pay and walk free:** paying your bounty to a guard takes the gold and your stolen goods and lets you go where you stand, with no trip to the jail (like No Crime Teleport; switch it off in the settings). Choosing jail, or not being able to pay, still sends you there.
 - **Saved games** keep waiting witnesses waiting, with the seconds they had left.
 - **SKSE Menu Framework** > Hush Money:

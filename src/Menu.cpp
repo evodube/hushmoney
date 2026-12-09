@@ -83,7 +83,8 @@ namespace Menu
 			c |= UI::Checkbox("Stealing", &v.steal);
 			c |= UI::Checkbox("Pickpocketing", &v.pickpocket);
 			c |= UI::Checkbox("Trespassing", &v.trespass);
-			Hint("Switched off, or seen by a guard, or violent (assault, murder): reported at once, as in the game.");
+			Hint("Only bystanders take bribes. Seen by the owner of what you took or by a guard nearby, switched off, or violent "
+				 "(assault, murder): reported at once, as in the game.");
 
 			UI::SeparatorText("Paying a fine");
 			c |= UI::Checkbox("Pay and walk free (no jail)", &v.noJailOnPayFine);

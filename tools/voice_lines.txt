@@ -2,3 +2,4 @@ HM_Quest_HM_Pay_00000833_1.wav 2.4
 HM_Quest_HM_Pay_00000834_1.wav 2.6
 HM_Quest_HM_Broke_00000835_1.wav 3.0
 HM_Quest_HM_Refuse_00000836_1.wav 2.6
+HM_Quest_HM_Bounty_00000837_1.wav 2.6
