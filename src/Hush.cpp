@@ -808,52 +808,145 @@ namespace Hush
 			g_topicBroke->fullName = fmt::format("I don't have {} gold on me.", price).c_str();
 		}
 
-		// A guard stops the player (or the player talks to one) with a bounty in the guard's hold that's only for theft,
-		// pickpocketing or trespassing: no arrest. The bounty comes out of the player's purse with the stolen goods, the
-		// conversation closes and the player goes free. Not enough gold, or anything violent: the game's arrest.
-		bool g_wasInDialogue = false;
-
-		void PayInsteadOfArrest(RE::PlayerCharacter* a_player)
+		// Theft is a fine, not an arrest. With a bounty in a hold that's only non-violent (theft, pickpocketing,
+		// trespassing) and the gold for it, the bounty is paid (gold and stolen goods taken) the moment one of that
+		// hold's guards close by notices the player, before they can start the arrest. If an arrest conversation opens
+		// anyway (the player talking to a guard), it's paid then and the conversation closed. Leaving an arrest
+		// conversation is resisting arrest to the game, so for a few seconds after a payment that hold's guards are
+		// stopped from fighting the player and any bounty the game adds for it is taken off again.
+		// Not enough gold, or anything violent: the game's arrest.
+		struct AfterPay
 		{
+			RE::TESFaction* hold;
+			float           left;
+		};
+		std::vector<AfterPay> g_afterPay;
+		bool                  g_wasInDialogue = false;
+		float                 g_noticeTimer = 0.0f;
+
+		constexpr float kNoticeEvery = 0.25f;     // how often guards close by are checked
+		constexpr float kNoticeRange = 1200.0f;   // close enough to come over and arrest
+		constexpr float kAfterPaySeconds = 6.0f;  // resisting-arrest cleanup after a payment
+
+		// the theft-only bounty with this hold the player can pay, or 0
+		int PayableTheft(RE::PlayerCharacter* a_player, RE::TESFaction* a_hold, RE::Actor* a_guard, bool a_log)
+		{
+			const int theft = static_cast<int>(a_player->GetNonViolentCrimeGoldValue(a_hold));
+			if (theft <= 0) {
+				return 0;
+			}
+			if (const int violent = static_cast<int>(a_player->GetViolentCrimeGoldValue(a_hold)); violent > 0) {
+				if (a_log) {
+					spdlog::info("Guard {} and a violent bounty ({} gold) with {:08X}: the game's arrest", Name(a_guard), violent, a_hold->GetFormID());
+				}
+				return 0;
+			}
+			if (a_player->GetGoldAmount() < theft) {
+				if (a_log) {
+					spdlog::info("Guard {}: {} gold bounty with {:08X} but only {} gold in the purse: the game's arrest", Name(a_guard), theft,
+						a_hold->GetFormID(), a_player->GetGoldAmount());
+				}
+				return 0;
+			}
+			return theft;
+		}
+
+		void PayTheft(RE::PlayerCharacter* a_player, RE::TESFaction* a_hold, RE::Actor* a_guard, int a_theft, const char* a_how)
+		{
+			spdlog::info("Guard {} ({}): paid the {} gold theft bounty with {:08X} instead of an arrest", Name(a_guard), a_how, a_theft,
+				a_hold->GetFormID());
+			a_hold->PlayerPayCrimeGold(true, false);
+			g_lastBounty[a_hold] = 0;
+			g_shownBounty = -1;
+			g_afterPay.push_back({ a_hold, kAfterPaySeconds });
+			Notify(fmt::format("A guard collected your {} gold bounty. Your stolen goods were taken.", a_theft));
+		}
+
+		void PayInsteadOfArrest(RE::PlayerCharacter* a_player, float a_delta)
+		{
+			// after a payment: no fight with that hold's guards, no bounty for "resisting"
+			for (auto& ap : g_afterPay) {
+				ap.left -= a_delta;
+				const int violent = static_cast<int>(a_player->GetViolentCrimeGoldValue(ap.hold));
+				const int other = static_cast<int>(a_player->GetNonViolentCrimeGoldValue(ap.hold));
+				if (violent > 0 || other > 0) {
+					spdlog::info("Took off {} + {} gold the game added with {:08X} for leaving the arrest", violent, other, ap.hold->GetFormID());
+					a_player->SetCrimeGoldValue(ap.hold, true, 0);
+					a_player->SetCrimeGoldValue(ap.hold, false, 0);
+					g_lastBounty[ap.hold] = 0;
+					std::erase_if(g_withheld, [&](const Withheld& w) { return w.faction == ap.hold; });
+				}
+				if (auto* pl = RE::ProcessLists::GetSingleton()) {
+					for (auto& h : pl->highActorHandles) {
+						auto  ptr = h.get();
+						auto* a = ptr.get();
+						if (!a || a->IsDead() || !g_guards || !a->IsInFaction(g_guards) || a->GetCrimeFaction() != ap.hold) {
+							continue;
+						}
+						auto& rd = a->GetActorRuntimeData();
+						rd.boolFlags.reset(RE::Actor::BOOL_FLAGS::kAngryWithPlayer);
+						if (a->IsInCombat() && rd.currentCombatTarget.get().get() == a_player) {
+							spdlog::info("Stopped guard {:08X} fighting over a paid bounty", a->GetFormID());
+							a->StopCombat();
+						}
+						if (a->IsAlarmed()) {
+							a->StopAlarmOnActor();
+						}
+					}
+				}
+			}
+			std::erase_if(g_afterPay, [](const AfterPay& ap) { return ap.left <= 0.0f; });
+
 			auto*      ui = RE::UI::GetSingleton();
 			auto*      topics = RE::MenuTopicManager::GetSingleton();
 			const bool inDialogue = ui && topics && ui->IsMenuOpen(RE::DialogueMenu::MENU_NAME);
 			const bool opened = inDialogue && !g_wasInDialogue;
 			g_wasInDialogue = inDialogue;
-			if (!opened || !Config::Get().payInsteadOfArrest || !g_guards) {
+			if (!Config::Get().payInsteadOfArrest || !g_guards) {
 				return;
 			}
-			auto  ref = topics->speaker.get();
-			auto* guard = ref ? ref->As<RE::Actor>() : nullptr;
-			if (!guard || !guard->IsInFaction(g_guards)) {
+
+			// an arrest conversation opened anyway: pay and close it
+			if (opened) {
+				auto  ref = topics->speaker.get();
+				auto* guard = ref ? ref->As<RE::Actor>() : nullptr;
+				auto* hold = guard && guard->IsInFaction(g_guards) ? guard->GetCrimeFaction() : nullptr;
+				if (hold) {
+					if (const int theft = PayableTheft(a_player, hold, guard, true); theft > 0) {
+						PayTheft(a_player, hold, guard, theft, "in conversation");
+						if (auto* q = RE::UIMessageQueue::GetSingleton()) {
+							q->AddMessage(RE::DialogueMenu::MENU_NAME, RE::UI_MESSAGE_TYPE::kHide, nullptr);
+						}
+					}
+				}
 				return;
 			}
-			auto* hold = guard->GetCrimeFaction();
-			if (!hold) {
+			if (inDialogue || (g_noticeTimer -= a_delta) > 0.0f) {
 				return;
 			}
-			const int theft = static_cast<int>(a_player->GetNonViolentCrimeGoldValue(hold));
-			const int violent = static_cast<int>(a_player->GetViolentCrimeGoldValue(hold));
-			if (theft <= 0) {
+			g_noticeTimer = kNoticeEvery;
+
+			// a guard close by notices the player: pay before they come over
+			auto* pl = RE::ProcessLists::GetSingleton();
+			if (!pl) {
 				return;
 			}
-			if (violent > 0) {
-				spdlog::info("Guard {} and a violent bounty ({} gold) with {:08X}: the game's arrest", Name(guard), violent, hold->GetFormID());
-				return;
+			const auto here = a_player->GetPosition();
+			for (auto& h : pl->highActorHandles) {
+				auto  ptr = h.get();
+				auto* a = ptr.get();
+				if (!a || a->IsDead() || !a->IsInFaction(g_guards) || a->GetPosition().GetDistance(here) > kNoticeRange) {
+					continue;
+				}
+				auto* hold = a->GetCrimeFaction();
+				if (!hold || a_player->GetNonViolentCrimeGoldValue(hold) <= 0 || a->RequestDetectionLevel(a_player) <= 0) {
+					continue;
+				}
+				if (const int theft = PayableTheft(a_player, hold, a, false); theft > 0) {  // (no log: checked 4 times a second)
+					PayTheft(a_player, hold, a, theft, "noticed you");
+				}
+				return;  // (one guard a check)
 			}
-			if (a_player->GetGoldAmount() < theft) {
-				spdlog::info("Guard {}: {} gold bounty with {:08X} but only {} gold in the purse: the game's arrest", Name(guard), theft,
-					hold->GetFormID(), a_player->GetGoldAmount());
-				return;
-			}
-			spdlog::info("Guard {}: paid the {} gold theft bounty with {:08X} instead of an arrest", Name(guard), theft, hold->GetFormID());
-			hold->PlayerPayCrimeGold(true, false);
-			g_lastBounty[hold] = 0;
-			g_shownBounty = -1;
-			if (auto* q = RE::UIMessageQueue::GetSingleton()) {
-				q->AddMessage(RE::DialogueMenu::MENU_NAME, RE::UI_MESSAGE_TYPE::kHide, nullptr);
-			}
-			Notify(fmt::format("Paid your {} gold bounty to the guard. Your stolen goods were taken.", theft));
 		}
 
 		void OnFrame(float a_delta)
@@ -872,7 +965,7 @@ namespace Hush
 			Match(player, a_delta);
 			KeepQuiet(player, a_delta);
 			Tick(player, a_delta);
-			PayInsteadOfArrest(player);
+			PayInsteadOfArrest(player, a_delta);
 			ShowPrice();
 		}
 
@@ -1027,6 +1120,7 @@ namespace Hush
 		{
 			g_reports.clear();
 			g_withheld.clear();
+			g_afterPay.clear();
 			g_newCrimes.clear();
 			g_silenced.clear();
 			g_quiet.clear();
